@@ -1,0 +1,302 @@
+from __future__ import annotations
+
+import ctypes
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+
+from core.config import ConfigManager
+from core.desktop_shell import (
+    DesktopShellController,
+    companion_dimensions,
+    companion_pet_box,
+)
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+class FixPoint:
+    NORTH = 1
+    SOUTH = 2
+    EAST = 4
+    WEST = 8
+
+
+class FakeEvent:
+    def __init__(self, initial: bool = False) -> None:
+        self.handlers: list = []
+        self._set = initial
+
+    def __iadd__(self, handler):
+        self.handlers.append(handler)
+        return self
+
+    def is_set(self) -> bool:
+        return self._set
+
+    def set(self) -> None:
+        self._set = True
+
+
+class FakeWindow:
+    def __init__(self, title: str, url: str, **kwargs) -> None:
+        self.title = title
+        self.url = url
+        self.width = kwargs.get("width", 476)
+        self.height = kwargs.get("height", 524)
+        self.x = kwargs.get("x", 0)
+        self.y = kwargs.get("y", 0)
+        self.on_top = kwargs.get("on_top", False)
+        self.hidden = kwargs.get("hidden", False)
+        self.transparent = kwargs.get("transparent", False)
+        self.native = None
+        self.events = SimpleNamespace(closing=FakeEvent(), before_show=FakeEvent(), shown=FakeEvent())
+        self.calls: list[tuple] = []
+
+    def show(self) -> None:
+        self.hidden = False
+        self.events.shown.set()
+        self.calls.append(("show",))
+
+    def hide(self) -> None:
+        self.hidden = True
+        self.calls.append(("hide",))
+
+    def restore(self) -> None:
+        self.calls.append(("restore",))
+
+    def destroy(self) -> None:
+        self.calls.append(("destroy",))
+
+    def move(self, x: int, y: int) -> None:
+        self.x, self.y = x, y
+        self.calls.append(("move", x, y))
+
+    def resize(self, width: int, height: int, fix_point=None) -> None:
+        self.width, self.height = width, height
+        self.calls.append(("resize", width, height, fix_point))
+
+    def evaluate_js(self, script: str) -> None:
+        self.calls.append(("evaluate_js", script))
+
+
+def make_shell(tmp_path: Path, *, open_settings: bool = False) -> tuple[DesktopShellController, list[FakeWindow]]:
+    windows: list[FakeWindow] = []
+
+    def create_window(title: str, url: str, **kwargs) -> FakeWindow:
+        win = FakeWindow(title, url, **kwargs)
+        windows.append(win)
+        return win
+
+    webview = SimpleNamespace(
+        create_window=create_window,
+        screens=[SimpleNamespace(x=0, y=0, width=1440, height=900)],
+        window=SimpleNamespace(FixPoint=FixPoint),
+        guilib=None,
+    )
+    config = ConfigManager(tmp_path / "settings.json")
+    controller = DesktopShellController(webview, config, open_settings_on_start=open_settings)
+    controller.create_windows("http://127.0.0.1:18930")
+    return controller, windows
+
+
+def test_startup_shows_companion_and_settings_close_keeps_pet_alive(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("core.desktop_shell._is_macos_cmd_q", lambda: False)
+    shell, windows = make_shell(tmp_path)
+    settings_win, companion_win = windows
+
+    assert settings_win.hidden is True
+    assert companion_win.hidden is True
+
+    shell.on_webview_started()
+    assert companion_win.hidden is False
+    assert settings_win.hidden is True
+    assert shell.status()["companion_visible"] is True
+    assert shell.status()["settings_visible"] is False
+
+    # Opening settings keeps the pet visible on the desktop.
+    opened = shell.open_settings_window()
+    assert opened["ok"] is True
+    assert settings_win.hidden is False
+    assert companion_win.hidden is False
+    assert shell.status()["settings_visible"] is True
+    assert shell.status()["companion_visible"] is True
+
+    # Closing settings only hides settings and leaves the pet running.
+    assert shell.on_settings_closing() is False
+    assert settings_win.hidden is True
+    assert companion_win.hidden is False
+    assert ("destroy",) not in companion_win.calls
+
+    # Closing the companion window exits the whole app.
+    assert shell.on_companion_closing() is True
+    assert ("destroy",) in settings_win.calls
+
+
+def test_cmd_q_quits_from_settings_window(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("core.desktop_shell._is_macos_cmd_q", lambda: True)
+    shell, windows = make_shell(tmp_path, open_settings=True)
+    shell.on_webview_started()
+    assert shell.on_settings_closing() is True
+    assert ("destroy",) in windows[1].calls
+
+
+def test_companion_geometry_drag_and_config_resize(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("core.desktop_shell.is_windows", lambda: False)
+    monkeypatch.setattr("core.desktop_shell.is_macos", lambda: True)
+    shell, _ = make_shell(tmp_path)
+    shell.on_webview_started()
+
+    assert companion_dimensions("pet", "md") == (476, 524)
+    assert companion_dimensions("floating", "lg") == (364, 428)
+    assert companion_pet_box("md") == (176, 198)
+
+    assert shell.set_hit_rects([[10, 20, 100, 120], [0, 0, -5, 10]]) == {"ok": True, "count": 1}
+    assert shell.begin_drag("right", "bottom")["ok"] is True
+    moved = shell.drag_to_offset(-120, -80)
+    assert moved["ok"] is True
+    assert shell.end_drag() == {"ok": True}
+
+    updated = shell._config.update({"pet_size": "lg", "companion_on_top": False})
+    shell.on_config_updated(updated)
+    assert shell.companion_window.on_top is False
+    assert (shell.companion_window.width, shell.companion_window.height) == companion_dimensions("pet", "lg")
+
+
+def test_macos_global_click_dispatches_outside_hit_rects(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("core.desktop_shell.is_macos", lambda: True)
+    monkeypatch.setattr("core.desktop_shell.is_windows", lambda: False)
+    shell, windows = make_shell(tmp_path)
+    shell.on_webview_started()
+    shell.set_companion_expanded("chat")
+    shell.set_hit_rects([[100, 100, 150, 150]])
+
+    frame = SimpleNamespace(origin=SimpleNamespace(x=10, y=20), size=SimpleNamespace(width=476, height=524))
+    fake_ns_window = SimpleNamespace(frame=lambda: frame)
+    fake_appkit = SimpleNamespace(
+        NSEvent=SimpleNamespace(mouseLocation=lambda: SimpleNamespace(x=20, y=500)),
+    )
+    shell._click_window = fake_ns_window
+    monkeypatch.setitem(sys.modules, "AppKit", fake_appkit)
+
+    shell._on_macos_global_click()
+    assert any(
+        call[0] == "evaluate_js" and "deskpet:outside-click" in call[1]
+        for call in windows[1].calls
+    )
+
+
+def test_windows_dwm_hit_region_and_monitor_clamp(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("core.desktop_shell.is_windows", lambda: True)
+    monkeypatch.setattr("core.desktop_shell.is_macos", lambda: False)
+
+    dwm_attrs: list[tuple[int, int]] = []
+    margins_seen: list[tuple[int, int, int, int]] = []
+    rgn_calls: list[tuple] = []
+    set_pos_calls: list[tuple] = []
+
+    fake_dwmapi = SimpleNamespace(
+        DwmSetWindowAttribute=lambda hwnd, attr, ptr, size: (
+            dwm_attrs.append((attr, ctypes.cast(ptr, ctypes.POINTER(ctypes.c_uint)).contents.value)), 0
+        )[1],
+        DwmExtendFrameIntoClientArea=lambda hwnd, ptr: (
+            margins_seen.append((
+                ptr._obj.cxLeftWidth, ptr._obj.cxRightWidth, ptr._obj.cyTopHeight, ptr._obj.cyBottomHeight,
+            )), 0
+        )[1],
+    )
+    next_rgn = iter([101, 102, 103])
+    fake_gdi32 = SimpleNamespace(
+        CreateRectRgn=lambda l, t, r, b: (rgn_calls.append(("create", l, t, r, b)), next(next_rgn))[1],
+        CombineRgn=lambda dst, a, b, mode: (rgn_calls.append(("combine", dst, a, b, mode)), 1)[1],
+        DeleteObject=lambda obj: (rgn_calls.append(("delete", obj)), 1)[1],
+    )
+    fake_user32 = SimpleNamespace(
+        SetWindowRgn=lambda hwnd, rgn, redraw: (rgn_calls.append(("set", getattr(rgn, "value", rgn), redraw)), 1)[1],
+        SetWindowPos=lambda hwnd, after, x, y, cx, cy, flags: (set_pos_calls.append((x, y, flags)), 1)[1],
+        GetSystemMetrics=lambda idx: {0: 1920, 1: 1080, 76: -1920, 77: 0, 78: 3840, 79: 1080}.get(idx, 0),
+    )
+    monkeypatch.setattr("core.desktop_shell._win32_dwmapi", lambda: fake_dwmapi)
+    monkeypatch.setattr("core.desktop_shell._win32_gdi32", lambda: fake_gdi32)
+    monkeypatch.setattr("core.desktop_shell._win32_user32", lambda: fake_user32)
+    monkeypatch.setattr("core.desktop_shell._win32_monitor_rect_for_point", lambda px, py, s: (-1920, 100, 0, 900))
+
+    shell, windows = make_shell(tmp_path)
+    companion_win = windows[1]
+    assert companion_win.transparent is False
+    companion_win.native = SimpleNamespace(Handle=4242, InvokeRequired=False, scale_factor=1.0)
+
+    shell.set_hit_rects([[300, 326, 176, 198], [8, 40, 340, 310]])
+    shell._prepare_win32_companion()
+
+    assert (33, 1) in dwm_attrs
+    assert (34, 0xFFFFFFFE) in dwm_attrs
+    assert (-1, -1, -1, -1) in margins_seen
+    assert any(call[0] == "combine" for call in rgn_calls)
+    assert any(call[0] == "set" and call[2] is True for call in rgn_calls)
+
+    shell._move_companion_window(120, 240)
+    assert set_pos_calls[-1] == (120, 240, 0x0001 | 0x0004 | 0x0010)
+
+    # Secondary monitor vertical clamp keeps pet within (-1920, 100, 0, 900).
+    cx, cy = shell._drag_clamp_position(-1000, -500, 476, 524, (-1920, 0, 1920, 1080))
+    assert cx == -1000
+    assert cy == 100 - (524 - 198)
+
+
+def test_pet_sprites_present_and_color_key_safe() -> None:
+    expected = {
+        "codex": 18,
+        "claude": 18,
+        "gemini": 17,
+    }
+    webp_files = sorted((ROOT / "static" / "pets").rglob("*.webp"))
+    assert len(webp_files) == sum(expected.values())
+    for char_id, count in expected.items():
+        assert len(list((ROOT / "static" / "pets" / char_id).glob("*.webp"))) == count
+
+    try:
+        from PIL import Image
+    except ImportError:
+        pytest.skip("Pillow not installed")
+    for path in webp_files:
+        with Image.open(path) as img:
+            rgba = img.convert("RGBA")
+            assert rgba.size == (384, 384)
+            assert (255, 0, 0, 255) not in rgba.getdata(), f"Found #FF0000 in {path}"
+
+
+def test_frontend_art_and_animator_physics_with_node() -> None:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not available")
+    script = r"""
+    const art = require('./static/pet-art.js');
+    const anim = require('./static/pet-animator.js');
+    const chars = Object.keys(art.PET_CHARACTERS);
+    const sigCount = Object.keys(art.PET_SIGNATURE_ACTIONS).length;
+    const speech = art.buildSpeechLine('codex', 'greeting', 0);
+    const svg = art.renderPetSvg('gemini', 'degraded');
+    const spring = anim.springStep({ value: 0, velocity: 0 }, 1, 240, Math.sqrt(240) * 1.5, 0.016);
+    const arc = anim.computeDoubleJumpArc(0.5);
+    let drool = { drops: [], ripples: [], spawnIn: 0 };
+    for (let i = 0; i < 40; i++) drool = anim.stepDroolPhysics(drool, 0.02, { x: 50, y: 40, floor: 90, gravity: 400 });
+    const blendMid = anim.computeTransitionBlend(0.17, 0.34, false);
+    console.log(JSON.stringify({ chars, sigCount, speechOk: speech.length > 5, svgOk: svg.includes('pet-drool-fx'), springVal: spring.value, arc, ripples: drool.ripples.length, blendMid }));
+    """
+    proc = subprocess.run([node, "-e", script], cwd=ROOT, capture_output=True, text=True, check=True)
+    result = json.loads(proc.stdout)
+    assert set(result["chars"]) == {"codex", "gemini", "claude"}
+    assert result["sigCount"] == 15
+    assert result["speechOk"] is True
+    assert result["svgOk"] is True
+    assert 0 < result["springVal"] < 1
+    assert result["arc"] < 0
+    assert result["ripples"] >= 1
+    assert 0 < result["blendMid"] < 1

@@ -1,0 +1,90 @@
+# -*- mode: python ; coding: utf-8 -*-
+from __future__ import annotations
+
+import os
+import sys
+from PyInstaller.utils.hooks import collect_data_files
+
+desktop_imports = ['webview']
+desktop_excludes = []
+desktop_datas = collect_data_files('webview', subdir='js')
+app_icon = None
+if sys.platform == 'darwin':
+    desktop_imports += ['webview.platforms.cocoa', 'objc', 'Foundation', 'AppKit', 'WebKit']
+    desktop_excludes = ['winforms', 'edgechromium', 'mshtml', 'cef', 'gtk', 'qt', 'android']
+    if os.path.exists('assets/DeskPet.icns'):
+        app_icon = 'assets/DeskPet.icns'
+elif sys.platform == 'win32':
+    desktop_imports += ['webview.platforms.winforms', 'webview.platforms.edgechromium', 'clr', 'pythonnet']
+    desktop_excludes = ['cocoa', 'cef', 'gtk', 'qt', 'android']
+    if os.path.exists('assets/DeskPet.ico'):
+        app_icon = 'assets/DeskPet.ico'
+
+a = Analysis(
+    ['main.py'],
+    pathex=[],
+    binaries=[],
+    datas=[('static', 'static')] + desktop_datas,
+    hiddenimports=[
+        'httpx', 'httpcore', 'h2', 'hpack', 'hyperframe',
+        'multipart', 'python_multipart',
+        'uvicorn.logging',
+        'uvicorn.loops.auto', 'uvicorn.loops.asyncio',
+        'uvicorn.protocols.http.auto', 'uvicorn.protocols.http.h11_impl',
+        'uvicorn.protocols.http.httptools_impl',
+        'uvicorn.protocols.websockets.auto', 'uvicorn.protocols.websockets.websockets_impl',
+        'uvicorn.lifespan.on',
+        'platformdirs',
+    ] + desktop_imports,
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=[f'webview.platforms.{backend}' for backend in desktop_excludes],
+    noarchive=False,
+)
+pyz = PYZ(a.pure)
+
+exe = EXE(
+    pyz,
+    a.scripts,
+    [],
+    exclude_binaries=True,
+    name='DeskPet',
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=False,
+    console=False,
+    icon=app_icon,
+    argv_emulation=False,
+    target_arch=None,
+    codesign_identity=None,
+    entitlements_file=None,
+)
+bundle = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name='DeskPet')
+
+_app_version = '1.0.0'
+try:
+    _version_ns = {}
+    with open('core/version.py', 'r', encoding='utf-8') as _version_file:
+        exec(compile(_version_file.read(), 'core/version.py', 'exec'), _version_ns)
+    _app_version = str(_version_ns.get('APP_VERSION', _app_version))
+except Exception:
+    pass
+
+if sys.platform == 'darwin':
+    app = BUNDLE(
+        bundle,
+        name='DeskPet.app',
+        icon=app_icon,
+        bundle_identifier='com.deskpet.app',
+        info_plist={
+            'CFBundleName': 'DeskPet',
+            'CFBundleDisplayName': 'DeskPet',
+            'CFBundleShortVersionString': _app_version,
+            'CFBundleVersion': _app_version,
+            'NSHighResolutionCapable': True,
+            'LSMinimumSystemVersion': '12.0',
+            'NSAppTransportSecurity': {'NSAllowsLocalNetworking': True},
+        },
+    )

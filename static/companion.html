@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>DeskPet</title>
+    <link rel="icon" type="image/png" href="/static/favicon.png">
+    <link rel="stylesheet" href="/static/pet-art.css">
+    <link rel="stylesheet" href="/static/companion.css">
+    <script defer src="/static/pet-art.js"></script>
+    <script defer src="/static/pet-animator.js"></script>
+    <script defer src="/static/companion.js"></script>
+    <script defer src="/static/vendor/alpine.min.js" integrity="sha384-9Ax3MmS9AClxJyd5/zafcXXjxmwFhZCdsT6HJoJjarvCaAkJlk5QDzjLJm+Wdx5F"></script>
+</head>
+<body>
+<main class="companion" x-data="deskPetCompanion" x-cloak
+      :data-platform="platform" :data-mode="mode" :data-view="view" :data-mood="mood" :style="'--pet-scale:' + petScale"
+      :data-side="bubbleSide" :data-vside="bubbleVSide" :data-edge="edgeState" :data-edge-side="edgeSide || 'none'"
+      @keydown.escape.window="collapse(true)"
+      @pointerdown.window="backdropPointerDown($event)">
+    <div class="pet-chatter" x-show="mode === 'pet' && view === 'collapsed' && chatterLine && edgeState !== 'clinging'"
+         x-transition:enter="chatter-enter" x-transition:leave="chatter-leave"
+         aria-live="polite" x-text="chatterLine || outgoingChatterLine"></div>
+
+    <button type="button" class="pet-stage" x-show="mode === 'pet'" aria-label="桌宠快捷互动"
+            :style="{ '--pet-width': Math.round(176 * petScale) + 'px', '--pet-height': Math.round(198 * petScale) + 'px' }"
+            :aria-expanded="view !== 'collapsed'" aria-controls="companion-panel"
+            @pointerdown="pointerDown($event)" @pointermove="pointerMove($event)"
+            @pointerup="pointerUp($event)" @pointercancel="pointerCancel($event)"
+            @lostpointercapture="pointerCancel($event)"
+            @contextmenu.prevent="triggerSignatureInteract()"
+            @click="if ($event.detail === 0) toggleBubble()">
+        <span class="pet-figure" @pointerenter="petPointerEnter($event)" @pointermove="petHoverMove($event)"
+              @pointerleave="petPointerLeave()">
+            <canvas class="pet-canvas" x-ref="petCanvas" aria-hidden="true"></canvas>
+        </span>
+        <span class="pet-status"><span class="status-dot" :data-state="statusState"></span>
+            <span x-text="statusText"></span>
+        </span>
+    </button>
+
+    <template x-if="mode === 'floating'">
+        <div class="floating-pill">
+            <button type="button" class="floating-grip" aria-label="移动或展开悬浮窗" :aria-expanded="view !== 'collapsed'" aria-controls="companion-panel"
+                    @pointerdown="pointerDown($event)" @pointermove="pointerMove($event)"
+                    @pointerup="pointerUp($event)" @pointercancel="pointerCancel($event)"
+                    @lostpointercapture="pointerCancel($event)"
+                    @click="if ($event.detail === 0) toggleBubble()">
+                <span class="grip" aria-hidden="true"></span>
+                <span class="pill-text">
+                    <strong><span class="status-dot" :data-state="statusState"></span><span x-text="character.name"></span></strong>
+                    <span class="pill-subtitle" x-text="floatingSubtitle" :title="floatingSubtitle"></span>
+                </span>
+            </button>
+            <button type="button" class="compact" @click="toggleBubble()" x-text="view === 'collapsed' ? '展开' : '收起'"></button>
+            <button type="button" class="compact" @click="openSettingsWindow()">设置</button>
+        </div>
+    </template>
+
+    <section class="panel" id="companion-panel" x-show="view !== 'collapsed' || panelClosing"
+             :class="[mode === 'pet' ? 'pet-bubble' : 'floating-card', { 'is-closing': panelClosing }]"
+             :aria-hidden="panelClosing ? 'true' : null" :inert="panelClosing"
+             :aria-label="mode === 'pet' ? '桌宠互动面板' : '悬浮窗控制'" aria-keyshortcuts="Escape"
+             @animationend="queueHitRects()"
+             @pointerdown="panelActivity()" @input="panelActivity()" @keydown="panelActivity()">
+        <svg class="speech-tail" x-show="mode === 'pet'" viewBox="0 0 23 22" aria-hidden="true">
+            <path d="M0 1h18q-2 11 4 20Q9 17 2 3Z"></path>
+        </svg>
+        <div class="panel-content">
+            <header class="panel-header"
+                    @pointerdown="if (!$event.target.closest('button, a, select, input')) pointerDown($event, { noClick: true })"
+                    @pointermove="pointerMove($event)" @pointerup="pointerUp($event)"
+                    @pointercancel="pointerCancel($event)">
+                <div class="identity">
+                    <strong x-text="character.name"></strong>
+                    <span class="persona-pill" x-text="character.personality" :title="character.title"></span>
+                </div>
+                <div class="window-actions">
+                    <button type="button" class="compact" @click="openSettingsWindow()">设置</button>
+                    <button type="button" class="compact" @click="switchMode()"
+                            x-text="mode === 'pet' ? '悬浮窗' : '桌宠'"></button>
+                </div>
+            </header>
+
+            <div class="reminder-banner" x-show="activeReminder" role="status" aria-live="polite">
+                <p x-text="activeReminder?.message"></p>
+                <div class="reminder-actions">
+                    <button type="button" class="primary compact-primary" @click="ackReminder(activeReminder?.kind)"
+                            x-text="activeReminder?.kind === 'water' ? '喝完了 +1 杯' : '好的，已完成'"></button>
+                    <button type="button" class="compact" @click="snoozeReminder(activeReminder?.kind)">10 分钟后</button>
+                </div>
+            </div>
+
+            <nav class="panel-tabs" role="tablist" aria-label="桌宠功能">
+                <button type="button" role="tab" :aria-selected="panelTab === 'play'" @click="setPanelTab('play')">互动</button>
+                <button type="button" role="tab" :aria-selected="panelTab === 'chat'" @click="setPanelTab('chat')">聊天</button>
+                <button type="button" role="tab" :aria-selected="panelTab === 'focus'" @click="setPanelTab('focus')"
+                        x-text="pomodoro.running ? '🍅 ' + formatClock(pomodoro.remaining_sec) : '番茄 · 喝水'"></button>
+            </nav>
+
+            <div class="tab-body" x-show="panelTab === 'play'">
+                <p class="speech" x-text="speechLine" aria-live="polite"></p>
+
+                <div class="control-block">
+                    <span class="block-label">招牌动作</span>
+                    <div class="chip-grid" role="group" aria-label="角色招牌动作">
+                        <template x-for="action in signatureActionList" :key="action.id">
+                            <button type="button" class="chip-btn"
+                                    :aria-pressed="interactPose === action.id"
+                                    @click="playSignatureAction(action.id)">
+                                <span class="chip-icon" aria-hidden="true" x-text="action.icon"></span>
+                                <span x-text="action.label"></span>
+                            </button>
+                        </template>
+                    </div>
+                </div>
+
+                <div class="control-block">
+                    <div class="block-head">
+                        <span class="block-label">心情姿态</span>
+                        <button type="button" class="compact edge-btn" x-show="mode === 'pet'"
+                                @click="toggleEdgeClingAction()"
+                                x-text="edgeState === 'none' ? '去屏幕边靠靠' : '回到桌面'"></button>
+                    </div>
+                    <div class="mood-grid" role="group" aria-label="切换心情姿态">
+                        <template x-for="item in moodPresets" :key="item.id">
+                            <button type="button" class="mood-btn"
+                                    :aria-pressed="pinnedMood === item.id"
+                                    @click="selectPinnedMood(item.id)"
+                                    x-text="item.label"></button>
+                        </template>
+                    </div>
+                </div>
+            </div>
+
+            <div class="tab-body chat-body" x-show="panelTab === 'chat'">
+                <div class="chat-meta">
+                    <span class="chat-provider-pill" x-text="chatProviderLabel"></span>
+                    <button type="button" class="compact" x-show="chatMessages.length > 0" @click="clearChat()">清空</button>
+                </div>
+                <div class="chat-log" x-ref="chatLog" aria-live="polite">
+                    <p class="chat-empty" x-show="chatMessages.length === 0"
+                       x-text="speechLine"></p>
+                    <template x-for="(msg, idx) in chatMessages" :key="idx">
+                        <div class="chat-msg" :class="msg.role === 'user' ? 'from-user' : 'from-pet'">
+                            <span x-text="msg.content"></span>
+                        </div>
+                    </template>
+                    <div class="chat-msg from-pet is-typing" x-show="chatSending">思考中…</div>
+                </div>
+                <form class="chat-form" @submit.prevent="sendChat()">
+                    <input type="text" class="chat-input" x-model="chatInput" :disabled="chatSending"
+                           :placeholder="'和 ' + character.name + ' 说点什么…'" maxlength="500" aria-label="输入聊天消息">
+                    <button type="submit" class="primary chat-send" :disabled="chatSending || !chatInput.trim()">发送</button>
+                </form>
+            </div>
+
+            <div class="tab-body focus-body" x-show="panelTab === 'focus'">
+                <div class="pomodoro-card">
+                    <div class="pomodoro-top">
+                        <span class="pomo-phase-chip" x-text="pomodoroPhaseLabel"></span>
+                        <span class="pomo-count" x-text="'今日完成 ' + pomodoro.completed_sessions + ' 轮'"></span>
+                    </div>
+                    <div class="pomo-clock" x-text="formatClock(pomodoro.remaining_sec)"></div>
+                    <progress class="pomo-progress" :value="pomodoro.progress" max="1" aria-label="番茄钟进度"></progress>
+                    <div class="pomo-phase-row" x-show="!pomodoro.running">
+                        <button type="button" class="compact" :aria-pressed="pomoStartPhase === 'focus'" @click="pomoStartPhase = 'focus'">专注</button>
+                        <button type="button" class="compact" :aria-pressed="pomoStartPhase === 'short_break'" @click="pomoStartPhase = 'short_break'">短休</button>
+                        <button type="button" class="compact" :aria-pressed="pomoStartPhase === 'long_break'" @click="pomoStartPhase = 'long_break'">长休</button>
+                    </div>
+                    <div class="pomo-actions">
+                        <button type="button" class="primary" x-show="!pomodoro.running" @click="startPomodoro()">开始计时</button>
+                        <button type="button" class="primary" x-show="pomodoro.running && !pomodoro.paused" @click="pausePomodoro()">暂停</button>
+                        <button type="button" class="primary" x-show="pomodoro.running && pomodoro.paused" @click="resumePomodoro()">继续</button>
+                        <button type="button" x-show="pomodoro.running" @click="skipPomodoro()">跳过</button>
+                        <button type="button" x-show="pomodoro.running || pomodoro.phase !== 'idle'" @click="resetPomodoro()">重置</button>
+                    </div>
+                </div>
+
+                <div class="water-card">
+                    <div class="water-info">
+                        <strong>💧 今日喝水 <span x-text="reminders.water_cups_today"></span> 杯</strong>
+                        <small x-text="waterNextLabel"></small>
+                    </div>
+                    <button type="button" class="water-btn" @click="ackReminder('water')">+1 杯打卡</button>
+                </div>
+            </div>
+
+            <p class="action-error" x-show="actionError" x-text="actionError" role="alert"></p>
+
+            <footer class="panel-footer">
+                <div class="character-options" aria-label="切换桌宠角色">
+                    <template x-for="pet in characterList" :key="pet.id">
+                        <button type="button" class="character-dot" :style="'--character-accent:' + pet.accent"
+                                :aria-label="pet.name" :title="pet.name" :aria-pressed="characterId === pet.id"
+                                @click="choosePet(pet.id)"></button>
+                    </template>
+                </div>
+                <button type="button" class="compact interact-btn" x-show="interactAction"
+                        @click="triggerSignatureInteract()"
+                        x-text="interactAction.icon + ' ' + interactAction.label"></button>
+                <button type="button" class="quit compact" x-show="desktopMode" @click="quitApp()"
+                        x-text="confirmQuit ? '确认退出？' : '退出'"></button>
+            </footer>
+        </div>
+    </section>
+</main>
+</body>
+</html>

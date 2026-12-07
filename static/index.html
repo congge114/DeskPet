@@ -1,0 +1,495 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>DeskPet · 桌宠设置</title>
+    <link rel="icon" type="image/png" href="/static/favicon.png">
+    <link rel="stylesheet" href="/static/pet-art.css">
+    <link rel="stylesheet" href="/static/settings.css">
+    <script defer src="/static/pet-art.js"></script>
+    <script defer src="/static/pet-animator.js"></script>
+    <script defer src="/static/settings.js"></script>
+    <script defer src="/static/vendor/alpine.min.js" integrity="sha384-9Ax3MmS9AClxJyd5/zafcXXjxmwFhZCdsT6HJoJjarvCaAkJlk5QDzjLJm+Wdx5F"></script>
+</head>
+<body>
+<div class="app-shell" x-data="deskPetSettings" x-cloak>
+    <header class="topbar">
+        <div class="brand">
+            <img class="brand-icon" src="/static/favicon.png" alt="" width="24" height="24">
+            <div>
+                <h1>DeskPet</h1>
+                <span class="version-pill" x-text="'v' + appVersion"></span>
+            </div>
+        </div>
+        <nav class="main-tabs" role="tablist" aria-label="设置分类">
+            <button type="button" role="tab" :aria-selected="activeTab === 'characters'" @click="setTab('characters')">角色与预览</button>
+            <button type="button" role="tab" :aria-selected="activeTab === 'appearance'" @click="setTab('appearance')">外观与互动</button>
+            <button type="button" role="tab" :aria-selected="activeTab === 'wellness'" @click="setTab('wellness')">番茄与喝水</button>
+            <button type="button" role="tab" :aria-selected="activeTab === 'ai_packs'" @click="setTab('ai_packs')">AI 与角色包</button>
+        </nav>
+        <div class="topbar-actions">
+            <span class="save-badge" x-show="statusMessage" x-text="statusMessage" role="status" aria-live="polite"></span>
+            <a class="btn btn-ghost" x-show="!desktopMode" href="/companion">打开桌宠预览</a>
+            <button type="button" class="btn btn-ghost" x-show="desktopMode" @click="hideToCompanion()">仅保留桌宠</button>
+            <button type="button" class="btn btn-danger-ghost" x-show="desktopMode" @click="quitApp()"
+                    x-text="confirmQuit ? '确认退出？' : '退出应用'"></button>
+        </div>
+    </header>
+
+    <main class="workspace">
+        <!-- Tab 1: Characters & 60fps Preview -->
+        <section class="tab-grid two-col" x-show="activeTab === 'characters'">
+            <article class="card">
+                <div class="card-head">
+                    <div>
+                        <h2>桌宠角色</h2>
+                        <span class="hint">点击立即切换桌面上的小伙伴（含已导入自定义角色）</span>
+                    </div>
+                    <button type="button" class="btn btn-ghost" @click="setTab('ai_packs')">+ 新建/导入角色</button>
+                </div>
+                <div class="character-grid" role="group" aria-label="选择桌宠角色">
+                    <template x-for="pet in characterList" :key="pet.id">
+                        <div class="pet-card-wrap">
+                            <button type="button" class="pet-card"
+                                    :class="{ active: config.pet_character === pet.id }"
+                                    :aria-pressed="config.pet_character === pet.id"
+                                    :style="'--pet-accent:' + pet.accent"
+                                    @click="saveConfig({ pet_character: pet.id })">
+                                <span class="pet-avatar" aria-hidden="true">
+                                    <img :src="spriteUrl(pet.id, 'idle')" :alt="pet.name" draggable="false">
+                                </span>
+                                <strong x-text="pet.name"></strong>
+                                <span class="persona-chip" x-text="pet.personality"></span>
+                                <small x-text="pet.title"></small>
+                            </button>
+                            <button type="button" class="delete-pack-btn" x-show="pet.isCustom"
+                                    :aria-label="'删除 ' + pet.name" title="删除该自定义角色"
+                                    @click="deleteCharacterPack(pet.id)">×</button>
+                        </div>
+                    </template>
+                </div>
+            </article>
+
+            <article class="card preview-card">
+                <div class="card-head">
+                    <div>
+                        <h2>60fps 实时动作预览台</h2>
+                        <span class="hint" x-text="currentCharacter.name + ' · ' + previewLabel"></span>
+                    </div>
+                    <button type="button" class="btn btn-primary" @click="sendPreviewToPet()">发送到桌宠</button>
+                </div>
+
+                <div class="preview-stage">
+                    <div class="preview-canvas-wrap" aria-hidden="true">
+                        <canvas class="preview-canvas" x-ref="previewCanvas" x-show="canvasReady"></canvas>
+                        <template x-if="!canvasReady">
+                            <div class="preview-svg-fallback" x-html="previewFallbackHtml"></div>
+                        </template>
+                    </div>
+                    <div class="preview-controls">
+                        <p class="preview-speech" aria-live="polite" x-text="previewSpeech"></p>
+                        <div class="preview-section">
+                            <span class="field-label">通用心情</span>
+                            <div class="pill-group" role="group" aria-label="预览通用心情">
+                                <template x-for="item in moodPresets" :key="item.id">
+                                    <button type="button" class="pill-btn"
+                                            :aria-pressed="previewPose === item.id"
+                                            @click="selectPreviewPose(item.id)"
+                                            x-text="item.label"></button>
+                                </template>
+                            </div>
+                        </div>
+                        <div class="preview-section">
+                            <span class="field-label">角色招牌动作</span>
+                            <div class="pill-group" role="group" aria-label="预览招牌动作">
+                                <template x-for="action in signatureActions" :key="action.id">
+                                    <button type="button" class="pill-btn"
+                                            :aria-pressed="previewPose === action.id"
+                                            @click="selectPreviewPose(action.id)"
+                                            x-text="action.icon + ' ' + action.label"></button>
+                                </template>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </article>
+        </section>
+
+        <!-- Tab 2: Appearance & Edge Cling -->
+        <section class="tab-grid two-col" x-show="activeTab === 'appearance'">
+            <article class="card">
+                <div class="card-head">
+                    <h2>外观与形态</h2>
+                    <span class="hint">修改自动保存并实时生效</span>
+                </div>
+
+                <div class="setting-field">
+                    <span class="field-label">伴侣形态</span>
+                    <div class="mode-grid" role="group" aria-label="伴侣形态">
+                        <button type="button" class="option-card"
+                                :aria-pressed="config.companion_mode === 'pet'"
+                                @click="saveConfig({ companion_mode: 'pet' })">
+                            <strong>二次元桌宠</strong>
+                            <small>60fps 弹性动画、摸头互动、四边走墙趴边与嘴边气泡</small>
+                        </button>
+                        <button type="button" class="option-card"
+                                :aria-pressed="config.companion_mode === 'floating'"
+                                @click="saveConfig({ companion_mode: 'floating' })">
+                            <strong>液态玻璃悬浮窗</strong>
+                            <small>精简胶囊形态，占屏极小，随时展开聊天与番茄钟</small>
+                        </button>
+                    </div>
+                </div>
+
+                <div class="setting-field">
+                    <span class="field-label">主题外观</span>
+                    <div class="segmented" role="group" aria-label="主题外观">
+                        <template x-for="item in themeOptions" :key="item.id">
+                            <button type="button" :aria-pressed="config.theme === item.id"
+                                    @click="saveConfig({ theme: item.id })" x-text="item.label"></button>
+                        </template>
+                    </div>
+                </div>
+
+                <div class="setting-field" x-show="config.companion_mode === 'pet'">
+                    <span class="field-label">桌宠尺寸</span>
+                    <div class="segmented" role="group" aria-label="桌宠尺寸">
+                        <template x-for="item in sizeOptions" :key="item.id">
+                            <button type="button" :aria-pressed="config.pet_size === item.id"
+                                    @click="saveConfig({ pet_size: item.id })" x-text="item.label"></button>
+                        </template>
+                    </div>
+                </div>
+
+                <label class="toggle-row">
+                    <span>
+                        <strong>始终置顶显示</strong>
+                        <small>让桌宠或悬浮窗始终浮在普通应用窗口之上</small>
+                    </span>
+                    <input type="checkbox" :checked="config.companion_on_top"
+                           @change="saveConfig({ companion_on_top: $event.target.checked })">
+                </label>
+            </article>
+
+            <article class="card">
+                <div class="card-head">
+                    <h2>互动与走墙行为</h2>
+                </div>
+
+                <label class="toggle-row">
+                    <span>
+                        <strong>闲置自动走墙趴边</strong>
+                        <small x-text="config.pet_edge_cling_enabled
+                            ? '超过设定时长未互动后，桌宠会移到最近的屏幕边缘（左/右扒墙、顶部倒吊、底部探头）。'
+                            : '关闭后桌宠留在桌面原地，更频繁轮播专属待机动画并主动互动。'"></small>
+                    </span>
+                    <input type="checkbox" :checked="config.pet_edge_cling_enabled"
+                           @change="saveConfig({ pet_edge_cling_enabled: $event.target.checked })">
+                </label>
+
+                <div class="setting-field" x-show="config.pet_edge_cling_enabled">
+                    <span class="field-label">闲置多久后走墙</span>
+                    <div class="segmented segmented-5" role="group" aria-label="走墙等待时间">
+                        <template x-for="item in edgeDelayOptions" :key="item.sec">
+                            <button type="button" :aria-pressed="config.pet_edge_cling_delay_sec === item.sec"
+                                    @click="saveConfig({ pet_edge_cling_delay_sec: item.sec })" x-text="item.label"></button>
+                        </template>
+                    </div>
+                </div>
+
+                <label class="toggle-row">
+                    <span>
+                        <strong>待机碎碎念气泡</strong>
+                        <small>桌宠做专属待机动作时，在头顶弹出轻透小台词气泡</small>
+                    </span>
+                    <input type="checkbox" :checked="config.pet_chatter_enabled"
+                           @change="saveConfig({ pet_chatter_enabled: $event.target.checked })">
+                </label>
+
+                <div class="quick-actions" x-show="config.companion_mode === 'pet'">
+                    <button type="button" class="btn btn-ghost" @click="sendAction('interact')">逗一下桌宠</button>
+                    <button type="button" class="btn btn-ghost" @click="sendAction('edge_walk')">让她去趴墙</button>
+                    <button type="button" class="btn btn-ghost" @click="sendAction('edge_leave')">叫回桌面</button>
+                </div>
+
+                <div class="tips-box">
+                    <strong>桌面交互小贴士</strong>
+                    <ul>
+                        <li><b>单击桌宠</b>：弹出嘴边液态玻璃气泡（互动 / AI 聊天 / 番茄钟与喝水）</li>
+                        <li><b>双击桌宠</b>：随时呼出设置窗口</li>
+                        <li><b>右键桌宠</b>：立即触发当前角色专属彩蛋互动</li>
+                        <li><b>鼠标停在头顶</b>：触发摸头反应与连击爱心，拖到四边 20px 内自动吸边</li>
+                    </ul>
+                </div>
+            </article>
+        </section>
+
+        <!-- Tab 3: Pomodoro & Hydration Reminders -->
+        <section class="tab-grid two-col" x-show="activeTab === 'wellness'">
+            <article class="card">
+                <div class="card-head">
+                    <div>
+                        <h2>🍅 番茄钟专注陪伴</h2>
+                        <span class="hint" x-text="'今日已完成 ' + pomodoro.completed_sessions + ' 轮专注'"></span>
+                    </div>
+                    <span class="clock-pill" x-text="formatClock(pomodoro.remaining_sec)"></span>
+                </div>
+
+                <div class="pomo-live-bar">
+                    <progress class="pomo-progress" :value="pomodoro.progress" max="1"></progress>
+                    <div class="quick-actions">
+                        <button type="button" class="btn btn-primary" x-show="!pomodoro.running" @click="pomoAction('start', { phase: 'focus' })">开始专注</button>
+                        <button type="button" class="btn btn-ghost" x-show="!pomodoro.running" @click="pomoAction('start', { phase: 'short_break' })">短休一下</button>
+                        <button type="button" class="btn btn-primary" x-show="pomodoro.running && !pomodoro.paused" @click="pomoAction('pause')">暂停</button>
+                        <button type="button" class="btn btn-primary" x-show="pomodoro.running && pomodoro.paused" @click="pomoAction('resume')">继续</button>
+                        <button type="button" class="btn btn-ghost" x-show="pomodoro.running" @click="pomoAction('skip')">跳过本轮</button>
+                        <button type="button" class="btn btn-ghost" @click="pomoAction('reset')">重置</button>
+                    </div>
+                </div>
+
+                <div class="number-grid">
+                    <label class="num-field">
+                        <span>专注时长（分钟）</span>
+                        <input type="number" min="5" max="120" :value="config.pomodoro_focus_min"
+                               @change="saveNumber('pomodoro_focus_min', $event.target.value, 5, 120)">
+                    </label>
+                    <label class="num-field">
+                        <span>短休时长（分钟）</span>
+                        <input type="number" min="1" max="60" :value="config.pomodoro_short_break_min"
+                               @change="saveNumber('pomodoro_short_break_min', $event.target.value, 1, 60)">
+                    </label>
+                    <label class="num-field">
+                        <span>长休时长（分钟）</span>
+                        <input type="number" min="5" max="90" :value="config.pomodoro_long_break_min"
+                               @change="saveNumber('pomodoro_long_break_min', $event.target.value, 5, 90)">
+                    </label>
+                    <label class="num-field">
+                        <span>几轮后长休</span>
+                        <input type="number" min="2" max="8" :value="config.pomodoro_long_break_interval"
+                               @change="saveNumber('pomodoro_long_break_interval', $event.target.value, 2, 8)">
+                    </label>
+                </div>
+            </article>
+
+            <article class="card">
+                <div class="card-head">
+                    <div>
+                        <h2>💧 喝水与健康提醒</h2>
+                        <span class="hint">到点时桌宠会主动跳下来弹窗提醒</span>
+                    </div>
+                    <button type="button" class="btn btn-primary" @click="ackReminder('water')">+1 喝水打卡</button>
+                </div>
+
+                <div class="stats-row">
+                    <div class="stat-tile">
+                        <strong x-text="reminders.water_cups_today"></strong>
+                        <span>今日喝水（杯）</span>
+                    </div>
+                    <div class="stat-tile">
+                        <strong x-text="reminders.eye_breaks_today"></strong>
+                        <span>护眼眺望（次）</span>
+                    </div>
+                    <div class="stat-tile">
+                        <strong x-text="reminders.stretch_breaks_today"></strong>
+                        <span>伸懒腰（次）</span>
+                    </div>
+                </div>
+
+                <div class="reminder-rule">
+                    <label class="toggle-inline">
+                        <input type="checkbox" :checked="config.water_reminder_enabled"
+                               @change="saveConfig({ water_reminder_enabled: $event.target.checked })">
+                        <strong>💧 喝水提醒</strong>
+                    </label>
+                    <div class="rule-right">
+                        <label>每 <input type="number" class="mini-num" min="5" max="240" :value="config.water_reminder_interval_min"
+                               @change="saveNumber('water_reminder_interval_min', $event.target.value, 5, 240)"> 分钟</label>
+                        <button type="button" class="btn btn-ghost btn-sm" @click="testReminder('water')">试提醒</button>
+                    </div>
+                </div>
+
+                <div class="reminder-rule">
+                    <label class="toggle-inline">
+                        <input type="checkbox" :checked="config.eye_reminder_enabled"
+                               @change="saveConfig({ eye_reminder_enabled: $event.target.checked })">
+                        <strong>👀 护眼眺望（20-20-20）</strong>
+                    </label>
+                    <div class="rule-right">
+                        <label>每 <input type="number" class="mini-num" min="5" max="180" :value="config.eye_reminder_interval_min"
+                               @change="saveNumber('eye_reminder_interval_min', $event.target.value, 5, 180)"> 分钟</label>
+                        <button type="button" class="btn btn-ghost btn-sm" @click="testReminder('eye')">试提醒</button>
+                    </div>
+                </div>
+
+                <div class="reminder-rule">
+                    <label class="toggle-inline">
+                        <input type="checkbox" :checked="config.stretch_reminder_enabled"
+                               @change="saveConfig({ stretch_reminder_enabled: $event.target.checked })">
+                        <strong>🙆 久坐起身伸懒腰</strong>
+                    </label>
+                    <div class="rule-right">
+                        <label>每 <input type="number" class="mini-num" min="10" max="240" :value="config.stretch_reminder_interval_min"
+                               @change="saveNumber('stretch_reminder_interval_min', $event.target.value, 10, 240)"> 分钟</label>
+                        <button type="button" class="btn btn-ghost btn-sm" @click="testReminder('stretch')">试提醒</button>
+                    </div>
+                </div>
+
+                <label class="toggle-row">
+                    <span>
+                        <strong>番茄钟专注期间免打扰</strong>
+                        <small>开启后，专注计时期间暂缓弹出健康提醒</small>
+                    </span>
+                    <input type="checkbox" :checked="config.reminder_mute_during_focus"
+                           @change="saveConfig({ reminder_mute_during_focus: $event.target.checked })">
+                </label>
+            </article>
+        </section>
+
+        <!-- Tab 4: AI Chat & Custom Character Packs -->
+        <section class="tab-grid two-col" x-show="activeTab === 'ai_packs'">
+            <article class="card">
+                <div class="card-head">
+                    <div>
+                        <h2>💬 AI 聊天伴侣配置</h2>
+                        <span class="hint">桌宠气泡切换到「聊天」即可对话</span>
+                    </div>
+                    <button type="button" class="btn btn-ghost" :disabled="testingAi" @click="testAiConnection()"
+                            x-text="testingAi ? '测试中…' : '测试连接'"></button>
+                </div>
+
+                <div class="setting-field">
+                    <span class="field-label">对话引擎</span>
+                    <div class="segmented segmented-5" role="group" aria-label="AI 提供商">
+                        <template x-for="item in aiProviderOptions" :key="item.id">
+                            <button type="button" :aria-pressed="aiDraft.ai_provider === item.id"
+                                    @click="selectAiProvider(item.id)" x-text="item.label"></button>
+                        </template>
+                    </div>
+                </div>
+
+                <div class="setting-field" x-show="aiDraft.ai_provider === 'openai_compat'">
+                    <span class="field-label">快速填充常用兼容地址</span>
+                    <div class="pill-group">
+                        <template x-for="preset in aiPresets" :key="preset.label">
+                            <button type="button" class="pill-btn" @click="applyAiPreset(preset)" x-text="preset.label"></button>
+                        </template>
+                    </div>
+                </div>
+
+                <div class="form-stack" x-show="aiDraft.ai_provider !== 'offline'">
+                    <label class="text-field">
+                        <span>接口地址（Base URL）</span>
+                        <input type="url" x-model="aiDraft.ai_base_url" placeholder="https://api.openai.com/v1">
+                    </label>
+                    <label class="text-field">
+                        <span>模型名称</span>
+                        <input type="text" x-model="aiDraft.ai_model" placeholder="例如 gpt-4o-mini / deepseek-chat / llama3.2">
+                    </label>
+                    <label class="text-field" x-show="aiDraft.ai_provider !== 'ollama'">
+                        <span>API Key <small x-show="config.ai_api_key_set" class="key-saved-tag">（已保存，留空保持不变）</small></span>
+                        <div class="inline-input-row">
+                            <input type="password" x-model="aiDraft.ai_api_key" placeholder="输入新的 API Key">
+                            <button type="button" class="btn btn-ghost btn-sm" x-show="config.ai_api_key_set" @click="clearAiKey()">清除</button>
+                        </div>
+                    </label>
+                    <label class="text-field">
+                        <span>自定义全局人设 Prompt（可选，留空自动按当前角色人设对话）</span>
+                        <textarea rows="3" x-model="aiDraft.ai_system_prompt" placeholder="例如：你是一个温柔的桌面编程搭档…"></textarea>
+                    </label>
+                </div>
+
+                <div class="quick-actions">
+                    <button type="button" class="btn btn-primary" @click="saveAiSettings()">保存 AI 配置</button>
+                    <span class="hint" x-show="aiTestResult" x-text="aiTestResult"></span>
+                </div>
+            </article>
+
+            <article class="card">
+                <div class="card-head">
+                    <div>
+                        <h2>🎨 自定义角色包工坊</h2>
+                        <span class="hint">最少只需 1 张透明底 PNG / WebP 即可拥有 60fps 物理动画</span>
+                    </div>
+                    <a class="btn btn-ghost btn-sm" href="/api/characters/template" download="manifest.json">下载模板 JSON</a>
+                </div>
+
+                <form class="form-stack" @submit.prevent="createCustomCharacter()">
+                    <div class="two-input-row">
+                        <label class="text-field">
+                            <span>角色 ID（英文小写）</span>
+                            <input type="text" x-model="packForm.pack_id" required pattern="[a-z][a-z0-9_-]{1,31}" placeholder="例如 my_cat">
+                        </label>
+                        <label class="text-field">
+                            <span>角色名称</span>
+                            <input type="text" x-model="packForm.name" required maxlength="32" placeholder="例如 橘猫酱">
+                        </label>
+                    </div>
+                    <div class="two-input-row">
+                        <label class="text-field">
+                            <span>性格标签</span>
+                            <input type="text" x-model="packForm.personality" maxlength="36" placeholder="慵懒可爱 · 爱晒太阳">
+                        </label>
+                        <label class="text-field">
+                            <span>主题色（避开纯红）</span>
+                            <input type="color" x-model="packForm.accent" class="color-picker">
+                        </label>
+                    </div>
+                    <label class="text-field">
+                        <span>开场问候语（可选）</span>
+                        <input type="text" x-model="packForm.greeting" maxlength="160" placeholder="喵～今天也要元气满满哦！">
+                    </label>
+                    <label class="text-field">
+                        <span>AI 聊天专属人设（可选）</span>
+                        <input type="text" x-model="packForm.system_prompt" maxlength="600" placeholder="你是住在用户桌面上的小橘猫…">
+                    </label>
+                    <div class="upload-grid">
+                        <label class="file-field">
+                            <span>主立绘 idle *（PNG/WebP）</span>
+                            <input type="file" accept="image/png,image/webp" x-ref="idleFile" required>
+                        </label>
+                        <label class="file-field">
+                            <span>开心 / 满血（可选）</span>
+                            <input type="file" accept="image/png,image/webp" x-ref="fullFile">
+                        </label>
+                        <label class="file-field">
+                            <span>摸头表情（可选）</span>
+                            <input type="file" accept="image/png,image/webp" x-ref="patFile">
+                        </label>
+                        <label class="file-field">
+                            <span>犯迷糊表情（可选）</span>
+                            <input type="file" accept="image/png,image/webp" x-ref="degradedFile">
+                        </label>
+                    </div>
+                    <div class="quick-actions">
+                        <button type="submit" class="btn btn-primary" :disabled="packBusy"
+                                x-text="packBusy ? '处理中…' : '创建自定义角色'"></button>
+                        <label class="btn btn-ghost upload-zip-btn">
+                            <span>导入 .zip 角色包</span>
+                            <input type="file" accept=".zip,application/zip" class="sr-only" @change="importZipPack($event)">
+                        </label>
+                    </div>
+                </form>
+
+                <div class="custom-pack-list" x-show="customPacks.length > 0">
+                    <span class="field-label">已安装自定义角色包</span>
+                    <template x-for="pack in customPacks" :key="pack.id">
+                        <div class="custom-pack-row">
+                            <img :src="pack.sprite_urls.idle" :alt="pack.name" width="34" height="34">
+                            <div class="pack-meta">
+                                <strong x-text="pack.name"></strong>
+                                <small x-text="pack.id + ' · ' + Object.keys(pack.sprites || {}).length + ' 张立绘'"></small>
+                            </div>
+                            <button type="button" class="btn btn-ghost btn-sm" @click="saveConfig({ pet_character: pack.id })">使用</button>
+                            <button type="button" class="btn btn-danger-ghost btn-sm" @click="deleteCharacterPack(pack.id)">删除</button>
+                        </div>
+                    </template>
+                </div>
+            </article>
+        </section>
+    </main>
+
+    <p class="error-banner" x-show="errorMessage" x-text="errorMessage" role="alert"></p>
+</div>
+</body>
+</html>
