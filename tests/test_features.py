@@ -271,7 +271,7 @@ def test_frontend_custom_pack_registration_with_node() -> None:
     const line = art.buildSpeechLine('mochi_cat', 'greeting', 0);
     console.log(JSON.stringify({ idleUrl, fallbackUrl, patUrl, line, isCustom: Boolean(art.PET_CHARACTERS.mochi_cat?.isCustom) }));
     """
-    proc = subprocess.run([node, "-e", script], cwd=ROOT, capture_output=True, text=True, check=True)
+    proc = subprocess.run([node, "-e", script], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", check=True)
     data = json.loads(proc.stdout)
     assert data["isCustom"] is True
     assert data["idleUrl"] == "/custom-pets/mochi_cat/idle.png"

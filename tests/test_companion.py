@@ -269,7 +269,8 @@ def test_pet_sprites_present_and_color_key_safe() -> None:
         with Image.open(path) as img:
             rgba = img.convert("RGBA")
             assert rgba.size == (384, 384)
-            assert (255, 0, 0, 255) not in rgba.getdata(), f"Found #FF0000 in {path}"
+            pixels = rgba.get_flattened_data() if hasattr(rgba, "get_flattened_data") else rgba.getdata()
+            assert (255, 0, 0, 255) not in pixels, f"Found #FF0000 in {path}"
 
 
 def test_frontend_art_and_animator_physics_with_node() -> None:
@@ -290,7 +291,7 @@ def test_frontend_art_and_animator_physics_with_node() -> None:
     const blendMid = anim.computeTransitionBlend(0.17, 0.34, false);
     console.log(JSON.stringify({ chars, sigCount, speechOk: speech.length > 5, svgOk: svg.includes('pet-drool-fx'), springVal: spring.value, arc, ripples: drool.ripples.length, blendMid }));
     """
-    proc = subprocess.run([node, "-e", script], cwd=ROOT, capture_output=True, text=True, check=True)
+    proc = subprocess.run([node, "-e", script], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", check=True)
     result = json.loads(proc.stdout)
     assert set(result["chars"]) == {"codex", "gemini", "claude"}
     assert result["sigCount"] == 15
