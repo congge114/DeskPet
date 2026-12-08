@@ -59,7 +59,6 @@
 
     <section class="panel" id="companion-panel" x-show="view !== 'collapsed' || panelClosing"
              :class="{ 'pet-bubble': mode === 'pet', 'floating-card': mode !== 'pet', 'is-closing': panelClosing, 'has-unified-shape': mode === 'pet' && Boolean(bubblePathD) }"
-             :style="mode === 'pet' && bubbleClipPath ? ('--bubble-clip:' + bubbleClipPath) : ''"
              :aria-hidden="panelClosing ? 'true' : null" :inert="panelClosing"
              :aria-label="mode === 'pet' ? '桌宠互动面板' : '悬浮窗控制'" aria-keyshortcuts="Escape"
              @animationend="queueHitRects()"
@@ -67,7 +66,7 @@
              @pointerenter="panelHovered = true; panelActivity()" @pointerleave="panelHovered = false; panelActivity()"
              @pointermove="panelActivity()" @focusin="panelActivity()" @click="panelActivity()"
              @change="panelActivity()" @keydown="panelActivity()">
-        <div class="bubble-surface" x-show="mode === 'pet'" aria-hidden="true"></div>
+        <div class="bubble-surface" x-show="mode === 'pet'" :style="{ '--bubble-clip': bubbleClipPath || 'none' }" aria-hidden="true"></div>
         <svg class="bubble-frame" x-show="mode === 'pet' && bubblePathD"
              :viewBox="'0 0 ' + bubbleBoxW + ' ' + bubbleBoxH" aria-hidden="true">
             <defs>

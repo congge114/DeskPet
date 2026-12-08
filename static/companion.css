@@ -712,10 +712,11 @@ button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
     to { opacity: 1; transform: none; }
 }
 
-@media (max-width: 340px) {
-    .pet-bubble { right: 8px; }
-    .companion[data-side="left"] .pet-bubble { left: 8px; }
-    .panel-content { padding-inline: 12px; }
+@media (max-width: 440px) {
+    .pet-bubble { left: 8px; right: 8px; }
+    .companion[data-side="left"] .pet-bubble { left: 8px; right: 8px; }
+    .panel-content { padding-inline: 11px; }
+    .panel-header, .footer-row-primary { flex-wrap: wrap; }
 }
 
 :root[data-reduce-transparency],

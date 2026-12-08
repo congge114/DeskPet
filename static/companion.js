@@ -449,8 +449,9 @@
                 },
                 syncAnimationVisibility() {
                     if (stopped) return;
-                    if (this.mode !== "pet" || document.hidden || (this.desktopMode && !this.companionVisible)) {
-                        this.pauseAnimations();
+                    const shouldResetEdge = this.mode !== "pet" || (this.desktopMode && !this.companionVisible);
+                    if (shouldResetEdge || document.hidden) {
+                        this.pauseAnimations({ resetEdge: shouldResetEdge });
                     } else this.resumeAnimations();
                 },
                 pauseIdleForDrag() {
@@ -460,8 +461,16 @@
                     this.speaking = false;
                     this.clearPat();
                 },
-                pauseAnimations() {
-                    if (animationsPaused) return;
+                pauseAnimations({ resetEdge = true } = {}) {
+                    const keepEdgeCling = !resetEdge && this.edgeState === "clinging" && Boolean(this.edgeSide);
+                    if (animationsPaused) {
+                        if (resetEdge && this.edgeState !== "none") {
+                            this.edgeState = "none";
+                            this.edgeSide = this.walkFacing = null;
+                            this.edgePeeking = this.waking = false;
+                        }
+                        return;
+                    }
                     animationsPaused = true;
                     this.pauseIdleForDrag();
                     for (const timer of [patComboTimer, edgeTimer, peekTimer, peekEndTimer]) clearTimeout(timer);
@@ -473,17 +482,26 @@
                     cancelAnimationFrame(walkFrame);
                     cancelAnimationFrame(wakeFrame);
                     resolveWakeFrame?.();
-                    this.edgeState = "none";
-                    this.edgeSide = this.walkFacing = null;
-                    this.edgePeeking = this.waking = false;
+                    if (keepEdgeCling) {
+                        this.walkFacing = null;
+                        this.edgePeeking = this.waking = false;
+                    } else {
+                        this.edgeState = "none";
+                        this.edgeSide = this.walkFacing = null;
+                        this.edgePeeking = this.waking = false;
+                    }
                     animator?.pause?.();
                 },
                 resumeAnimations() {
                     if (!animationsPaused) return;
                     animationsPaused = false;
                     this.syncAnimator();
-                    this.scheduleIdleAction();
-                    this.touchActivity();
+                    if (this.edgeState === "clinging" && this.edgeSide) {
+                        this.schedulePeek();
+                    } else {
+                        this.scheduleIdleAction();
+                        this.touchActivity();
+                    }
                 },
                 queueHitRects() {
                     if (stopped || hitQueued) return;

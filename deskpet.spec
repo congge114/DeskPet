@@ -63,7 +63,7 @@ exe = EXE(
 )
 bundle = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name='DeskPet')
 
-_app_version = '1.2.0'
+_app_version = '1.2.1'
 try:
     _version_ns = {}
     with open('core/version.py', 'r', encoding='utf-8') as _version_file:

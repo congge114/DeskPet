@@ -132,3 +132,33 @@ def test_desktop_api_bridge_and_origin_guard(client: TestClient) -> None:
     shell.hide_companion.assert_called_once_with()
     assert client.post("/api/desktop/quit").json()["quitting"] is True
     shell.quit_app.assert_called_once_with()
+
+
+def test_corrupt_settings_json_recovers_with_backup_and_qa_guards(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import main as launcher
+
+    bad_file = tmp_path / "settings.json"
+    bad_file.write_text('{"theme":', encoding="utf-8")
+
+    with TestClient(create_app(data_dir=tmp_path)) as test_client:
+        cfg = test_client.get("/api/config")
+        assert cfg.status_code == 200
+        assert cfg.json()["theme"] == "light"
+        saved = test_client.put("/api/config", json={"theme": "dark"})
+        assert saved.status_code == 200 and saved.json()["theme"] == "dark"
+
+    backups = list(tmp_path.glob("settings.json.corrupt.*"))
+    assert len(backups) == 1
+    assert backups[0].read_text(encoding="utf-8") == '{"theme":'
+
+    # Companion panel x-show element must NOT carry :style string that clobbers display:none
+    root = Path(__file__).resolve().parent.parent
+    comp_html = (root / "static" / "companion.html").read_text(encoding="utf-8")
+    comp_css = (root / "static" / "companion.css").read_text(encoding="utf-8")
+    panel_tag = comp_html.split('id="companion-panel"', 1)[1].split(">", 1)[0]
+    assert ":style=" not in panel_tag
+    assert "@media (max-width: 440px)" in comp_css
+
+    # SIGINT (KeyboardInterrupt) in --no-browser mode exits cleanly without raising
+    monkeypatch.setattr(launcher.asyncio, "run", lambda coro: (coro.close(), (_ for _ in ()).throw(KeyboardInterrupt()))[1])
+    launcher.main(["--no-browser", "--port", "0"])

@@ -542,3 +542,82 @@ def test_winforms_show_companion_does_not_deadlock_with_ui_thread_and_enables_an
     spi_calls.clear()
     shell._ensure_windows_animation_effects()
     assert spi_calls == [(0x1042, 1)]
+
+
+def test_macos_hide_companion_keeps_dock_hidden_when_tray_active(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("core.desktop_shell.is_macos", lambda: True)
+    monkeypatch.setattr("core.desktop_shell.is_windows", lambda: False)
+
+    shell, _ = make_shell(tmp_path)
+    dock_calls: list[bool] = []
+    monkeypatch.setattr(shell, "_sync_macos_dock_visibility", lambda *, hide_dock, activate_settings=False: dock_calls.append(hide_dock))
+    monkeypatch.setattr(shell, "_refresh_tray", lambda settings=None: None)
+    shell._tray_icon = object()
+    shell.on_webview_started()
+    dock_calls.clear()
+
+    hidden = shell.hide_companion()
+    assert hidden["ok"] is True
+    assert hidden["companion_visible"] is False
+    assert dock_calls[-1] is True
+
+
+def test_space_switch_visibility_preserves_edge_cling_in_companion_js() -> None:
+    import json
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not available")
+    root = Path(__file__).resolve().parent.parent
+    script = f"""
+const fs = require("fs");
+const vm = require("vm");
+let registered = null;
+const doc = {{ hidden: false, listeners: {{}}, addEventListener(e, fn) {{ this.listeners[e] = fn; }}, removeEventListener() {{}}, body: {{ classList: {{ toggle() {{}} }}, style: {{ setProperty() {{}} }} }}, documentElement: {{ dataset: {{}}, toggleAttribute() {{}} }} }};
+const win = {{
+  innerWidth: 1200, innerHeight: 800,
+  addEventListener() {{}}, removeEventListener() {{}},
+  matchMedia: () => ({{ matches: false, addEventListener() {{}}, removeEventListener() {{}} }}),
+  DeskPetArt: {{
+    PET_CHARACTERS: {{ codex: {{ id: "codex", name: "Codex", accent: "#5b8def", interactActions: [{{ id: "pat", icon: "x", label: "x" }}], signatureActions: [] }} }},
+    PET_MOOD_PRESETS: [],
+    PET_SIGNATURE_ACTIONS: {{}},
+    petId: (id) => id || "codex",
+    getPoseMotion: () => "idle",
+  }},
+}};
+const ctx = vm.createContext({{
+  window: win, globalThis: win, document: doc, location: {{ href: "http://127.0.0.1/", protocol: "http:" }},
+  matchMedia: win.matchMedia,
+  Alpine: {{ data(name, factory) {{ if (name === "deskPetCompanion") registered = factory; }} }},
+  setTimeout, clearTimeout, requestAnimationFrame: () => 1, cancelAnimationFrame() {{}},
+  URL, CustomEvent: class {{}}, console,
+}});
+vm.runInContext(fs.readFileSync({json.dumps(str(root / "static" / "companion.js"))}, "utf8"), ctx);
+doc.listeners["alpine:init"]?.();
+const vmObj = registered();
+vmObj.config = {{ companion_mode: "pet", pet_character: "codex", pet_edge_cling_enabled: true }};
+vmObj.desktopMode = true;
+vmObj.companionVisible = true;
+vmObj.edgeState = "clinging";
+vmObj.edgeSide = "right";
+// Simulate switching macOS Spaces / Windows Virtual Desktops away and back
+doc.hidden = true;
+vmObj.syncAnimationVisibility();
+const duringHidden = {{ edgeState: vmObj.edgeState, edgeSide: vmObj.edgeSide }};
+doc.hidden = false;
+vmObj.syncAnimationVisibility();
+const afterReturn = {{ edgeState: vmObj.edgeState, edgeSide: vmObj.edgeSide }};
+// Explicitly hiding companion to tray MUST still reset edgeState
+vmObj.companionVisible = false;
+vmObj.syncAnimationVisibility();
+const afterTrayHide = {{ edgeState: vmObj.edgeState, edgeSide: vmObj.edgeSide }};
+console.log(JSON.stringify({{ duringHidden, afterReturn, afterTrayHide }}));
+"""
+    proc = subprocess.run([node, "-e", script], check=True, capture_output=True, text=True)
+    result = json.loads(proc.stdout.strip())
+    assert result["duringHidden"] == {"edgeState": "clinging", "edgeSide": "right"}
+    assert result["afterReturn"] == {"edgeState": "clinging", "edgeSide": "right"}
+    assert result["afterTrayHide"] == {"edgeState": "none", "edgeSide": None}
