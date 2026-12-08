@@ -193,6 +193,8 @@ def _win32_primary_screen_size(scale: float) -> tuple[int, int] | None:
 
 
 class DesktopShellController:
+    _cocoa_tray_target_class: Any = None
+
     def __init__(
         self,
         webview: Any,
@@ -221,6 +223,11 @@ class DesktopShellController:
         self._screen_size = (1440, 900)
         self._companion_layout = ("pet", "md")
         self._hit_rects: list[tuple[float, float, float, float]] = []
+        self._hit_region_specs: list[tuple[float, float, float, float, float, float]] = []
+        self._tray_icon: Any = None
+        self._tray_menu: Any = None
+        self._tray_toggle: Any = None
+        self._tray_target: Any = None
         self._click_timer: Any = None
         self._click_window: Any = None
         self._click_webview: Any = None
@@ -253,60 +260,125 @@ class DesktopShellController:
         )
         if (events := getattr(self.settings_window, "events", None)) is not None:
             events.closing += self.on_settings_closing
+            if (is_windows() or is_macos()) and hasattr(events, "shown"):
+                events.shown += self._refresh_tray
         if (events := getattr(self.companion_window, "events", None)) is not None:
             events.closing += self.on_companion_closing
             if getattr(getattr(self._webview, "guilib", None), "renderer", None) == "gtkwebkit2":
                 events.before_show += self._prepare_gtk_companion
-            elif is_windows() and hasattr(events, "shown"):
-                events.shown += self._prepare_win32_companion
+            elif is_windows():
+                if hasattr(events, "before_show"):
+                    events.before_show += self._before_show_win32_companion
+                if hasattr(events, "shown"):
+                    events.shown += self._prepare_win32_companion
         return self.settings_window, self.companion_window
 
     def on_webview_started(self) -> None:
         self.show_companion(hide_settings=not self._open_settings_on_start)
 
-    def _prepare_win32_companion(self) -> None:
+    def _before_show_win32_companion(self) -> None:
+        if not is_windows() or self.companion_window is None:
+            return
+        native = getattr(self.companion_window, "native", None)
+        if native is None:
+            return
+        try:
+            want_taskbar = not self._config.load().companion_hide_taskbar
+            if hasattr(native, "ShowInTaskbar") and getattr(native, "ShowInTaskbar", None) != want_taskbar:
+                native.ShowInTaskbar = want_taskbar
+        except Exception:
+            logger.debug("Could not configure WinForms companion taskbar visibility before show", exc_info=True)
+
+    def _prepare_win32_companion_on_ui(self, native: Any, want_taskbar: bool) -> None:
+        try:
+            if hasattr(native, "ShowInTaskbar") and getattr(native, "ShowInTaskbar", None) != want_taskbar:
+                native.ShowInTaskbar = want_taskbar
+        except Exception:
+            logger.debug("Could not update WinForms companion taskbar visibility", exc_info=True)
+        hwnd = _win32_hwnd(native)
+        if hwnd is None:
+            return
+        try:
+            import System.Windows.Forms as WinForms
+            from System.Drawing import Color
+
+            native.FormBorderStyle = getattr(WinForms.FormBorderStyle, "None")
+            native.BackColor = Color.Black
+            browser = getattr(native, "browser", None)
+            webview = getattr(browser, "webview", None)
+            if webview is not None:
+                webview.DefaultBackgroundColor = Color.Transparent
+                controller = self._win32_webview_controller(webview)
+                if hasattr(controller, "DefaultBackgroundColor"):
+                    controller.DefaultBackgroundColor = Color.Transparent
+        except Exception:
+            logger.debug("Could not configure WinForms surface colors", exc_info=True)
+        try:
+            dwmapi = _win32_dwmapi()
+            no_round = ctypes.c_uint(1)
+            no_border = ctypes.c_uint(0xFFFFFFFE)
+            dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(no_round), ctypes.sizeof(no_round))
+            dwmapi.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(no_border), ctypes.sizeof(no_border))
+            margins = _Win32Margins(-1, -1, -1, -1)
+            dwmapi.DwmExtendFrameIntoClientArea(hwnd, ctypes.byref(margins))
+        except Exception:
+            logger.debug("Could not extend DWM frame into companion window", exc_info=True)
+        self._sync_win32_hit_region_on_ui(native)
+        _safe_call(native, "Invalidate")
+        _safe_call(getattr(getattr(native, "browser", None), "webview", None), "Invalidate")
+
+    def _prepare_win32_companion(self, settings: PetSettings | None = None) -> None:
         if not is_windows() or self.companion_window is None:
             return
         native = getattr(self.companion_window, "native", None)
         if _win32_hwnd(native) is None:
             return
-        rects = list(self._hit_rects)
-        scale = self._window_scale()
-        max_w = max(1, round(self._bounds[2] * scale))
-        max_h = max(1, round(self._bounds[3] * scale))
+        want_taskbar = not (settings if settings is not None else self._config.load()).companion_hide_taskbar
+        _on_win32_main(native, lambda: self._prepare_win32_companion_on_ui(native, want_taskbar))
 
-        def prepare() -> None:
-            hwnd = _win32_hwnd(native)
-            if hwnd is None:
-                return
-            try:
-                import System.Windows.Forms as WinForms
-                from System.Drawing import Color
+    @staticmethod
+    def _win32_webview_controller(webview: Any) -> Any:
+        if not is_windows() or webview is None:
+            return None
+        try:
+            core = getattr(webview, "CoreWebView2", None)
+            for source in (webview, core):
+                for name in ("CoreWebView2Controller", "Controller"):
+                    if (controller := getattr(source, name, None)) is not None:
+                        return controller
+                if callable(getattr(source, "NotifyParentWindowPositionChanged", None)):
+                    return source
+            if callable(getattr(webview, "GetType", None)):
+                from System.Reflection import BindingFlags
 
-                native.FormBorderStyle = getattr(WinForms.FormBorderStyle, "None")
-                native.BackColor = Color.Black
-                browser = getattr(native, "browser", None)
-                webview = getattr(browser, "webview", None)
-                if webview is not None:
-                    webview.DefaultBackgroundColor = Color.Transparent
-            except Exception:
-                logger.debug("Could not configure WinForms surface colors", exc_info=True)
-            try:
-                dwmapi = _win32_dwmapi()
-                no_round = ctypes.c_uint(1)
-                no_border = ctypes.c_uint(0xFFFFFFFE)
-                dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(no_round), ctypes.sizeof(no_round))
-                dwmapi.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(no_border), ctypes.sizeof(no_border))
-                margins = _Win32Margins(-1, -1, -1, -1)
-                dwmapi.DwmExtendFrameIntoClientArea(hwnd, ctypes.byref(margins))
-            except Exception:
-                logger.debug("Could not extend DWM frame into companion window", exc_info=True)
-            self._apply_win32_hit_region_on_ui(native, rects, scale, max_w, max_h)
+                flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic
+                prop = webview.GetType().GetProperty("CoreWebView2Controller", flags)
+                if prop is not None:
+                    return prop.GetValue(webview)
+                field = webview.GetType().GetField("_coreWebView2Controller", flags)
+                if field is not None:
+                    return field.GetValue(webview)
+        except Exception:
+            logger.debug("Could not access WebView2 controller", exc_info=True)
+        return None
 
-        _on_win32_main(native, prepare)
+    def _notify_win32_position_changed_on_ui(self, native: Any) -> None:
+        if not is_windows():
+            return
+        try:
+            webview = getattr(getattr(native, "browser", None), "webview", None)
+            _safe_call(self._win32_webview_controller(webview), "NotifyParentWindowPositionChanged")
+        except Exception:
+            logger.debug("Could not notify WebView2 of companion movement", exc_info=True)
+
+    def _notify_win32_position_changed(self, native: Any) -> None:
+        if not is_windows():
+            return
+        _on_win32_main(native, lambda: self._notify_win32_position_changed_on_ui(native))
 
     def _apply_win32_hit_region_on_ui(
-        self, native: Any, rects: list[tuple[float, float, float, float]], scale: float, max_w: int, max_h: int,
+        self, native: Any, rects: list[tuple[float, float, float, float, float, float]],
+        scale: float, max_w: int, max_h: int,
     ) -> None:
         hwnd = _win32_hwnd(native)
         if hwnd is None:
@@ -319,17 +391,20 @@ class DesktopShellController:
             except Exception:
                 logger.debug("Could not clear Win32 hit region", exc_info=True)
             return
-        pad = 24
         combined = None
         try:
-            for x, y, w, h in rects:
+            for x, y, w, h, radius, pad in rects:
                 left = max(0, round((x - pad) * scale))
                 top = max(0, round((y - pad) * scale))
                 right = min(max_w, round((x + w + pad) * scale))
                 bottom = min(max_h, round((y + h + pad) * scale))
                 if right <= left or bottom <= top:
                     continue
-                part = gdi32.CreateRectRgn(left, top, right, bottom)
+                if radius > 0 and hasattr(gdi32, "CreateRoundRectRgn"):
+                    diam = max(2, round(radius * 2 * scale))
+                    part = gdi32.CreateRoundRectRgn(left, top, right, bottom, diam, diam)
+                else:
+                    part = gdi32.CreateRectRgn(left, top, right, bottom)
                 if not part:
                     continue
                 if combined is None:
@@ -348,18 +423,34 @@ class DesktopShellController:
                     pass
             logger.debug("Could not update Win32 hit region", exc_info=True)
 
+    def _sync_win32_hit_region_on_ui(self, native: Any, *, clear: bool = False) -> None:
+        hwnd = _win32_hwnd(native)
+        if hwnd is None:
+            return
+        if clear:
+            self._apply_win32_hit_region_on_ui(native, [], 1.0, 1, 1)
+            return
+        with self._lock:
+            specs = list(self._hit_region_specs)
+            bounds_size = tuple(self._bounds[2:])
+        scale = self._win32_window_scale(native, hwnd)
+        client_size = getattr(native, "ClientSize", None)
+        max_w, max_h = (max(1, round(value * scale)) for value in bounds_size)
+        for size in (native, client_size):
+            width, height = getattr(size, "Width", None), getattr(size, "Height", None)
+            if type(width) is int and width > 0:
+                max_w = width
+            if type(height) is int and height > 0:
+                max_h = height
+        self._apply_win32_hit_region_on_ui(native, specs, scale, max_w, max_h)
+
     def _sync_win32_hit_region(self, *, clear: bool = False) -> None:
         if not is_windows() or self.companion_window is None:
             return
         native = getattr(self.companion_window, "native", None)
         if _win32_hwnd(native) is None:
             return
-        with self._lock:
-            rects = [] if clear else list(self._hit_rects)
-            scale = self._window_scale()
-            max_w = max(1, round(self._bounds[2] * scale))
-            max_h = max(1, round(self._bounds[3] * scale))
-        _on_win32_main(native, lambda: self._apply_win32_hit_region_on_ui(native, rects, scale, max_w, max_h))
+        _on_win32_main(native, lambda: self._sync_win32_hit_region_on_ui(native, clear=clear))
 
     def _prepare_gtk_companion(self) -> None:
         window = self.companion_window.native
@@ -397,6 +488,7 @@ class DesktopShellController:
         if not self._settings_visible or _is_macos_cmd_q():
             self._quitting = True
             self._stop_macos_click_through()
+            self._dispose_tray()
             self._on_native_close(_safe_call, self.companion_window, "destroy")
             return True
         self._on_native_close(self.show_companion, True)
@@ -406,6 +498,7 @@ class DesktopShellController:
         if not self._quitting:
             self._quitting = True
             self._stop_macos_click_through()
+            self._dispose_tray()
             self._on_native_close(_safe_call, self.settings_window, "destroy")
         return True
 
@@ -425,6 +518,19 @@ class DesktopShellController:
             self.companion_window, "evaluate_js",
             'window.dispatchEvent(new CustomEvent("deskpet:companion-shown"))',
         )
+
+    def _notify_companion_hidden(self) -> None:
+        if not self._companion_visible:
+            _safe_call(
+                self.companion_window, "evaluate_js",
+                'window.dispatchEvent(new CustomEvent("deskpet:companion-hidden"))',
+            )
+
+    def log_companion_event(self, event: str, detail: Any = None) -> None:
+        try:
+            logger.info("Companion %s: %s", event, detail)
+        except Exception:
+            pass
 
     def show_companion(self, hide_settings: bool = True) -> dict[str, Any]:
         with self._lock:
@@ -448,10 +554,30 @@ class DesktopShellController:
             if hide_settings and self.settings_window is not None:
                 _safe_call(self.settings_window, "hide")
                 self._settings_visible = False
-            status = self.status()
-        self._prepare_win32_companion()
+        self._sync_bar_visibility(settings)
+        self._refresh_tray(settings)
+        self.log_companion_event("shown", {"mode": settings.companion_mode})
         self._on_native_close(self._notify_companion_shown)
-        return {"ok": True, **status}
+        return {"ok": True, **self.status()}
+
+    def hide_companion(self) -> dict[str, Any]:
+        with self._lock:
+            if self._quitting or self.companion_window is None:
+                return {"ok": False, **self.status()}
+            self.companion_window.hide()
+            self._companion_visible = False
+            self._expanded_mode = "collapsed"
+            self._native_drag_token += 1
+            self._drag_origin = None
+            self._stop_macos_click_through()
+        self._refresh_tray()
+        self._sync_bar_visibility()
+        self.log_companion_event("hidden")
+        self._on_native_close(self._notify_companion_hidden)
+        if not self._settings_visible and self._tray_icon is None:
+            result = self.open_settings_window(hide_companion=False)
+            return {**result, "fallback_settings": True, "tray_available": False}
+        return {"ok": True, "tray_available": self._tray_icon is not None, **self.status()}
 
     def open_settings_window(self, hide_companion: bool = False) -> dict[str, Any]:
         with self._lock:
@@ -459,6 +585,8 @@ class DesktopShellController:
                 return {"ok": False, **self.status()}
             if hide_companion:
                 self._native_drag_token += 1
+            if is_macos():
+                self._sync_macos_dock_visibility(hide_dock=False, activate_settings=False)
             self.settings_window.show()
             if is_macos() and getattr(self._webview, "guilib", None) is not None:
                 try:
@@ -476,7 +604,211 @@ class DesktopShellController:
                 self.companion_window.hide()
                 self._expanded_mode = "collapsed"
                 self._drag_origin = None
-            return {"ok": True, **self.status()}
+            if is_macos():
+                self._sync_macos_dock_visibility(hide_dock=False, activate_settings=True)
+        self._refresh_tray()
+        if hide_companion:
+            self._on_native_close(self._notify_companion_hidden)
+        self.log_companion_event("settings_opened", {"companion_hidden": hide_companion})
+        return {"ok": True, **self.status()}
+
+    def _tray_toggle_companion(self) -> None:
+        if self._companion_visible:
+            self.hide_companion()
+        else:
+            self.show_companion(hide_settings=not self._settings_visible)
+
+    def _refresh_tray(self, settings: PetSettings | None = None) -> None:
+        if self._quitting or not (is_windows() or is_macos()):
+            return
+        mode = (settings if settings is not None else self._config.load()).companion_mode
+        if is_windows():
+            native = getattr(self.settings_window, "native", None)
+            if _win32_hwnd(native) is None:
+                native = getattr(self.companion_window, "native", None)
+            if _win32_hwnd(native) is not None:
+                _on_win32_main(native, lambda: self._update_win32_tray(mode))
+        elif is_macos():
+            self._on_cocoa_main(lambda: self._update_cocoa_tray(mode))
+
+    def _tray_toggle_label(self, mode: str) -> str:
+        action = "隐藏" if self._companion_visible else "显示"
+        return action + ("悬浮窗" if mode == "floating" else "桌宠")
+
+    def _update_win32_tray(self, mode: str) -> None:
+        if not is_windows() or self._quitting:
+            return
+        try:
+            import System.Windows.Forms as WinForms
+            from System.Drawing import SystemIcons
+
+            if self._tray_icon is None:
+                last_click = -math.inf
+
+                def activate(_sender: Any, event: Any) -> None:
+                    nonlocal last_click
+                    now = time.monotonic()
+                    if event.Button != WinForms.MouseButtons.Left:
+                        return
+                    if (now - last_click) * 1000 <= WinForms.SystemInformation.DoubleClickTime:
+                        return
+                    last_click = now
+                    if self._companion_visible:
+                        self._on_native_close(self.open_settings_window, False)
+                    else:
+                        self._on_native_close(self.show_companion, not self._settings_visible)
+
+                self._tray_menu = WinForms.ContextMenuStrip()
+                self._tray_toggle = self._tray_menu.Items.Add(self._tray_toggle_label(mode))
+                self._tray_toggle.Click += lambda *_: self._on_native_close(self._tray_toggle_companion)
+                settings_item = self._tray_menu.Items.Add("打开设置中心")
+                settings_item.Click += lambda *_: self._on_native_close(self.open_settings_window, False)
+                self._tray_menu.Items.Add(WinForms.ToolStripSeparator())
+                quit_item = self._tray_menu.Items.Add("退出 DeskPet")
+                quit_item.Click += lambda *_: self._on_native_close(self.quit_app)
+                self._tray_icon = WinForms.NotifyIcon()
+                app_icon = getattr(getattr(self.settings_window, "native", None), "Icon", None)
+                self._tray_icon.Icon = app_icon if app_icon is not None else SystemIcons.Application
+                self._tray_icon.Text = "DeskPet"
+                self._tray_icon.ContextMenuStrip = self._tray_menu
+                self._tray_icon.MouseClick += activate
+                self._tray_icon.MouseDoubleClick += activate
+            self._tray_toggle.Text = self._tray_toggle_label(mode)
+            self._tray_toggle.Enabled = True
+            self._tray_icon.Visible = True
+        except Exception:
+            logger.debug("Could not update WinForms tray icon", exc_info=True)
+            self._dispose_tray()
+
+    def _update_cocoa_tray(self, mode: str) -> None:
+        if not is_macos() or self._quitting:
+            return
+        try:
+            import AppKit
+            import objc
+            from Foundation import NSObject
+
+            if self._tray_icon is None:
+                if DesktopShellController._cocoa_tray_target_class is None:
+                    class DeskPetTrayTarget(NSObject):
+                        @objc.IBAction
+                        def toggleCompanion_(self, _sender: Any) -> None:
+                            self.controller._on_native_close(self.controller._tray_toggle_companion)
+
+                        @objc.IBAction
+                        def openSettings_(self, _sender: Any) -> None:
+                            self.controller._on_native_close(self.controller.open_settings_window, False)
+
+                        @objc.IBAction
+                        def quitApp_(self, _sender: Any) -> None:
+                            self.controller._on_native_close(self.controller.quit_app)
+
+                    DesktopShellController._cocoa_tray_target_class = DeskPetTrayTarget
+                self._tray_target = DesktopShellController._cocoa_tray_target_class.alloc().init()
+                self._tray_target.controller = self
+                self._tray_menu = AppKit.NSMenu.alloc().initWithTitle_("DeskPet")
+                self._tray_menu.setAutoenablesItems_(False)
+                self._tray_toggle = self._tray_menu.addItemWithTitle_action_keyEquivalent_(
+                    self._tray_toggle_label(mode), "toggleCompanion:", "",
+                )
+                self._tray_toggle.setTarget_(self._tray_target)
+                settings_item = self._tray_menu.addItemWithTitle_action_keyEquivalent_("打开设置中心", "openSettings:", "")
+                settings_item.setTarget_(self._tray_target)
+                self._tray_menu.addItem_(AppKit.NSMenuItem.separatorItem())
+                quit_item = self._tray_menu.addItemWithTitle_action_keyEquivalent_("退出 DeskPet", "quitApp:", "")
+                quit_item.setTarget_(self._tray_target)
+                self._tray_icon = AppKit.NSStatusBar.systemStatusBar().statusItemWithLength_(AppKit.NSVariableStatusItemLength)
+                self._tray_icon.button().setTitle_("DP")
+                self._tray_icon.button().setToolTip_("DeskPet")
+                self._tray_icon.setMenu_(self._tray_menu)
+            self._tray_toggle.setTitle_(self._tray_toggle_label(mode))
+            self._tray_toggle.setEnabled_(True)
+        except Exception:
+            logger.debug("Could not update Cocoa status item", exc_info=True)
+            self._dispose_tray()
+
+    def _dispose_tray(self) -> None:
+        if is_windows():
+            native = getattr(self.settings_window, "native", None) or getattr(self.companion_window, "native", None)
+
+            def dispose() -> None:
+                icon, menu = self._tray_icon, self._tray_menu
+                self._tray_icon = self._tray_menu = self._tray_toggle = None
+                if icon is not None:
+                    try:
+                        icon.Visible = False
+                    except Exception:
+                        logger.debug("Could not hide WinForms tray icon", exc_info=True)
+                    finally:
+                        _safe_call(icon, "Dispose")
+                _safe_call(menu, "Dispose")
+
+            if native is not None:
+                _on_win32_main(native, dispose)
+        elif is_macos():
+            def dispose() -> None:
+                import AppKit
+
+                if self._tray_icon is not None:
+                    AppKit.NSStatusBar.systemStatusBar().removeStatusItem_(self._tray_icon)
+                self._tray_icon = self._tray_menu = self._tray_toggle = self._tray_target = None
+
+            self._on_cocoa_main(dispose)
+
+    def _sync_macos_dock_visibility(self, *, hide_dock: bool, activate_settings: bool = False) -> None:
+        if not is_macos():
+            return
+
+        def apply() -> None:
+            try:
+                import AppKit
+                from webview.platforms.cocoa import BrowserView
+
+                app = AppKit.NSApplication.sharedApplication()
+                if app is None:
+                    app = getattr(AppKit, "NSApp", None)
+                if app is None:
+                    return
+                policy = (
+                    getattr(AppKit, "NSApplicationActivationPolicyAccessory", 1)
+                    if hide_dock
+                    else getattr(AppKit, "NSApplicationActivationPolicyRegular", 0)
+                )
+                getter = getattr(app, "activationPolicy", None)
+                current = getter() if callable(getter) else None
+                if current != policy:
+                    _safe_call(app, "setActivationPolicy_", policy)
+                if hide_dock and self._companion_visible and self.companion_window is not None:
+                    uid = getattr(self.companion_window, "uid", None)
+                    browser = BrowserView.instances.get(uid) if uid is not None else None
+                    window = getattr(self.companion_window, "native", None) or (browser.window if browser else None)
+                    if window is not None:
+                        _safe_call(window, "setHidesOnDeactivate_", False)
+                        _safe_call(window, "orderFrontRegardless")
+                elif not hide_dock and activate_settings:
+                    _safe_call(app, "activateIgnoringOtherApps_", True)
+                    if self.settings_window is not None:
+                        uid = getattr(self.settings_window, "uid", None)
+                        browser = BrowserView.instances.get(uid) if uid is not None else None
+                        window = getattr(self.settings_window, "native", None) or (browser.window if browser else None)
+                        if window is not None:
+                            _safe_call(window, "makeKeyAndOrderFront_", None)
+            except Exception:
+                logger.debug("Could not update macOS Dock visibility", exc_info=True)
+
+        self._on_cocoa_main(apply)
+
+    def _sync_bar_visibility(self, settings: PetSettings | None = None, *, activate_settings: bool = False) -> None:
+        current = settings if settings is not None else self._config.load()
+        if is_macos():
+            with self._lock:
+                hide_dock = bool(
+                    current.companion_hide_taskbar and self._companion_visible
+                    and not self._settings_visible and not self._quitting
+                )
+            self._sync_macos_dock_visibility(hide_dock=hide_dock, activate_settings=activate_settings)
+        elif is_windows():
+            self._prepare_win32_companion(current)
 
     def _on_cocoa_main(self, action: Any) -> None:
         if not is_macos() or getattr(getattr(self._webview, "guilib", None), "renderer", None) != "wkwebview":
@@ -506,6 +838,7 @@ class DesktopShellController:
                 window = getattr(self.companion_window, "native", None) or browser.window
                 _safe_call(window, "setStyleMask_", getattr(AppKit, "NSWindowStyleMaskBorderless", 0))
                 _safe_call(window, "setAnimationBehavior_", getattr(AppKit, "NSWindowAnimationBehaviorNone", 2))
+                _safe_call(window, "setHidesOnDeactivate_", False)
                 window.setOpaque_(False)
                 window.setHasShadow_(False)
                 _safe_call(window, "setAcceptsMouseMovedEvents_", True)
@@ -650,7 +983,10 @@ class DesktopShellController:
                 lx = p.x - frame.origin.x
                 ly = frame.origin.y + frame.size.height - p.y
                 if 0 <= lx < frame.size.width and 0 <= ly < frame.size.height:
-                    ignores = not any(x - 6 <= lx <= x + w + 6 and y - 6 <= ly <= y + h + 6 for x, y, w, h in rects)
+                    ignores = not any(
+                        x - 6 <= lx <= x + w + 6 and y - 6 <= ly <= y + h + 6
+                        for x, y, w, h, *_ in rects
+                    )
             if bool(window.ignoresMouseEvents()) != ignores:
                 window.setIgnoresMouseEvents_(ignores)
             hover_active = visible and not ignores and not self._is_macos_point_occluded(AppKit, window, p)
@@ -659,36 +995,53 @@ class DesktopShellController:
             logger.debug("Could not update Cocoa companion click-through", exc_info=True)
 
     def set_hit_rects(self, rects: list[list[float]] | None) -> dict[str, Any]:
-        valid: list[tuple[float, float, float, float]] = []
+        valid_rects: list[tuple[float, float, float, float]] = []
+        valid_specs: list[tuple[float, float, float, float, float, float]] = []
         if isinstance(rects, list):
             for rect in rects:
-                if not isinstance(rect, (list, tuple)) or len(rect) != 4:
+                if not isinstance(rect, (list, tuple)) or len(rect) not in (4, 5, 6):
                     continue
                 if not all(type(value) in (int, float) for value in rect):
                     continue
                 try:
-                    x, y, w, h = map(float, rect)
+                    x, y, w, h, *style = map(float, rect)
                 except OverflowError:
                     continue
-                if all(math.isfinite(value) for value in (x, y, w, h)) and w > 0 and h > 0:
-                    valid.append((x, y, w, h))
+                radius = style[0] if style else 0.0
+                pad = style[1] if len(style) == 2 else 24.0
+                if all(math.isfinite(value) for value in (x, y, w, h, radius, pad)) and (
+                    w > 0 and h > 0 and radius >= 0 and pad >= 0
+                ):
+                    valid_rects.append((x, y, w, h))
+                    valid_specs.append((x, y, w, h, radius, pad))
         with self._lock:
-            self._hit_rects = valid
+            self._hit_rects = valid_rects
+            self._hit_region_specs = valid_specs
         self._on_cocoa_main(self._sync_macos_click_through)
         self._sync_win32_hit_region()
-        return {"ok": True, "count": len(valid)}
+        return {"ok": True, "count": len(valid_rects)}
 
     def _window_scale(self) -> float:
         native = getattr(self.companion_window, "native", None)
         scale = getattr(native, "scale_factor", 1)
         return scale if isinstance(scale, (int, float)) and scale > 0 else 1
 
+    def _win32_window_scale(self, native: Any, hwnd: Any) -> float:
+        if is_windows():
+            try:
+                get_dpi = getattr(_win32_user32(), "GetDpiForWindow", None)
+                if callable(get_dpi) and (dpi := get_dpi(hwnd)) >= 96:
+                    return dpi / 96.0
+            except Exception:
+                logger.debug("Could not read Win32 companion DPI", exc_info=True)
+        return self._window_scale()
+
     def _move_companion_window(self, nx: int, ny: int) -> None:
         if is_windows():
             native = getattr(self.companion_window, "native", None)
             hwnd = _win32_hwnd(native)
             if hwnd is not None:
-                scale = self._window_scale()
+                scale = self._win32_window_scale(native, hwnd)
                 px, py = round(nx * scale), round(ny * scale)
 
                 def move() -> None:
@@ -698,6 +1051,7 @@ class DesktopShellController:
                         )
                     except Exception:
                         logger.debug("Win32 SetWindowPos failed", exc_info=True)
+                    self._notify_win32_position_changed_on_ui(native)
 
                 _on_win32_main(native, move)
                 return
@@ -842,7 +1196,10 @@ class DesktopShellController:
         w, h = companion_dimensions(settings.companion_mode, settings.pet_size, mode)
         w = max(120, min(int(width), 520)) if width is not None else w
         h = max(64, min(int(height), 580)) if height is not None else h
-        scale = self._window_scale()
+        window = self.companion_window
+        native = getattr(window, "native", None)
+        hwnd = _win32_hwnd(native) if is_windows() else None
+        scale = self._win32_window_scale(native, hwnd) if hwnd is not None else self._window_scale()
         x, y, old_w, old_h = self._live_bounds(scale)
         anchor_x = x if anchor_side == "left" else x + old_w - w
         anchor_y = y if anchor_vertical == "top" else y + old_h - h
@@ -859,10 +1216,25 @@ class DesktopShellController:
                 ny = work_top
             elif y == max(work_top, bottom - old_h):
                 ny = max(work_top, bottom - h)
-        window = self.companion_window
-        if window is not None and (w, h) != (old_w, old_h):
-            if is_windows() and (w > old_w or h > old_h):
-                self._sync_win32_hit_region(clear=True)
+        if hwnd is not None and (w, h) != (old_w, old_h):
+            self._bounds = [nx, ny, w, h]
+            want_taskbar = not settings.companion_hide_taskbar
+
+            def resize_win32() -> None:
+                self._sync_win32_hit_region_on_ui(native, clear=True)
+                try:
+                    _win32_user32().SetWindowPos(
+                        hwnd, ctypes.c_void_p(0), round(nx * scale), round(ny * scale),
+                        round(w * scale), round(h * scale), 0x0004 | 0x0010 | 0x0020,
+                    )
+                except Exception:
+                    logger.debug("Could not resize Win32 companion", exc_info=True)
+                finally:
+                    self._prepare_win32_companion_on_ui(native, want_taskbar)
+                    self._notify_win32_position_changed_on_ui(native)
+
+            _on_win32_main(native, resize_win32)
+        elif window is not None and (w, h) != (old_w, old_h):
             fix_point = _bottom_fix_point(self._webview, anchor_side, anchor_vertical)
             try:
                 inspect.signature(window.resize).bind(w, h, fix_point=fix_point)
@@ -1019,6 +1391,8 @@ class DesktopShellController:
             if layout != self._companion_layout and self.companion_window is not None:
                 self._resize(settings, self._expanded_mode, None, None, self._anchor_side, self._anchor_vertical)
                 self._companion_layout = layout
+        self._sync_bar_visibility(settings)
+        self._refresh_tray(settings)
 
     def _wake_macos_app(self) -> None:
         if not is_macos():
@@ -1034,6 +1408,7 @@ class DesktopShellController:
             logger.debug("Could not post Cocoa wakeup event", exc_info=True)
 
     def _destroy_windows(self) -> None:
+        self._dispose_tray()
         _safe_call(self.companion_window, "destroy")
         _safe_call(self.settings_window, "destroy")
         self._on_cocoa_main(self._wake_macos_app)
@@ -1047,6 +1422,7 @@ class DesktopShellController:
             self._companion_visible = False
             self._settings_visible = False
             self._stop_macos_click_through()
+        self._dispose_tray()
         if getattr(self._webview, "guilib", None) is not None:
             _safe_call(self.companion_window, "hide")
             _safe_call(self.settings_window, "hide")
@@ -1089,6 +1465,9 @@ class SettingsWindowJsApi:
     def show_companion(self) -> dict[str, Any]:
         return self._controller.show_companion(hide_settings=True)
 
+    def hide_companion(self) -> dict[str, Any]:
+        return self._controller.hide_companion()
+
     def open_settings_window(self) -> dict[str, Any]:
         return self._controller.open_settings_window(hide_companion=False)
 
@@ -1097,6 +1476,9 @@ class SettingsWindowJsApi:
 
 
 class CompanionWindowJsApi(SettingsWindowJsApi):
+    def log_companion_event(self, event: str, detail: Any = None) -> None:
+        self._controller.log_companion_event(event, detail)
+
     def set_hit_rects(self, rects: list[list[float]] | None) -> dict[str, Any]:
         return self._controller.set_hit_rects(rects)
 

@@ -32,6 +32,8 @@
             <span class="save-badge" x-show="statusMessage" x-text="statusMessage" role="status" aria-live="polite"></span>
             <a class="btn btn-ghost" x-show="!desktopMode" href="/companion">打开桌宠预览</a>
             <button type="button" class="btn btn-ghost" x-show="desktopMode" @click="hideToCompanion()">仅保留桌宠</button>
+            <button type="button" class="btn btn-ghost" x-show="desktopMode" @click="hideCompanionToTray()"
+                    title="隐藏桌宠到系统托盘，可随时从托盘重新显示">隐藏到托盘</button>
             <button type="button" class="btn btn-danger-ghost" x-show="desktopMode" @click="quitApp()"
                     x-text="confirmQuit ? '确认退出？' : '退出应用'"></button>
         </div>
@@ -78,6 +80,12 @@
                         <span class="hint" x-text="currentCharacter.name + ' · ' + previewLabel"></span>
                     </div>
                     <button type="button" class="btn btn-primary" @click="sendPreviewToPet()">发送到桌宠</button>
+                </div>
+
+                <div class="companion-motion-note" role="status" aria-live="polite"
+                     x-show="isWindows && reducedMotion">
+                    <strong>检测到 Windows 已关闭系统「动画效果」</strong>
+                    <span>：当前 WebView2 处于减少动态效果模式，桌宠已降级为静态切图（无弹性过渡与眨眼）。请前往 Windows 设置 → 辅助功能 → 视觉效果 → 开启「动画效果」，即可立即恢复 60fps 完整动效。</span>
                 </div>
 
                 <div class="preview-stage">
@@ -142,12 +150,30 @@
                     </div>
                 </div>
 
+                <div class="companion-motion-note" role="status" aria-live="polite"
+                     x-show="isWindows && config.companion_mode === 'pet'">
+                    <strong x-text="reducedMotion ? '检测到 Windows 已关闭系统「动画效果」' : 'Windows 桌宠动画提示'"></strong>
+                    <span x-text="reducedMotion
+                        ? '：当前 WebView2 处于减少动态效果模式，桌宠已降级为静态切图（无弹性过渡与眨眼）。请前往 Windows 设置 → 辅助功能 → 视觉效果 → 开启「动画效果」，即可立即恢复 60fps 完整动效。'
+                        : '：桌宠 60fps 弹性过渡、眨眼与回弹遵循系统设置。若启用后看起来像静态贴图，请确认 Windows 设置 → 辅助功能 → 视觉效果 →「动画效果」已开启。'"></span>
+                </div>
+
                 <div class="setting-field">
                     <span class="field-label">主题外观</span>
                     <div class="segmented" role="group" aria-label="主题外观">
                         <template x-for="item in themeOptions" :key="item.id">
                             <button type="button" :aria-pressed="config.theme === item.id"
                                     @click="saveConfig({ theme: item.id })" x-text="item.label"></button>
+                        </template>
+                    </div>
+                </div>
+
+                <div class="setting-field">
+                    <span class="field-label">面板表面样式</span>
+                    <div class="segmented" role="group" aria-label="面板表面样式">
+                        <template x-for="item in surfaceOptions" :key="item.id">
+                            <button type="button" :aria-pressed="config.companion_surface === item.id"
+                                    @click="saveConfig({ companion_surface: item.id })" x-text="item.label"></button>
                         </template>
                     </div>
                 </div>
@@ -169,6 +195,27 @@
                     </span>
                     <input type="checkbox" :checked="config.companion_on_top"
                            @change="saveConfig({ companion_on_top: $event.target.checked })">
+                </label>
+
+                <label class="toggle-row">
+                    <span>
+                        <strong>驻留时隐藏 Dock / 任务栏图标</strong>
+                        <small>仅保留桌面桌宠或悬浮窗时，自动隐藏 macOS 程序坞 / Windows 任务栏图标，并可通过系统托盘随时呼出</small>
+                    </span>
+                    <input type="checkbox" :checked="config.companion_hide_taskbar"
+                           @change="saveConfig({ companion_hide_taskbar: $event.target.checked })">
+                </label>
+
+                <label class="toggle-row">
+                    <span>
+                        <strong>开机自动启动</strong>
+                        <small x-text="config.launch_at_login_supported === false && config.launch_at_login_reason
+                            ? config.launch_at_login_reason
+                            : '登录系统后自动启动 DeskPet 并在桌面常驻'"></small>
+                    </span>
+                    <input type="checkbox" :checked="config.launch_at_login"
+                           :disabled="config.launch_at_login_supported === false"
+                           @change="saveConfig({ launch_at_login: $event.target.checked })">
                 </label>
             </article>
 

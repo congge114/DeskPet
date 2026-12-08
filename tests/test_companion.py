@@ -301,3 +301,127 @@ def test_frontend_art_and_animator_physics_with_node() -> None:
     assert result["arc"] < 0
     assert result["ripples"] >= 1
     assert 0 < result["blendMid"] < 1
+
+
+def test_windows_rounded_hit_region_and_hide_companion_fallback(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("core.desktop_shell.is_windows", lambda: True)
+    monkeypatch.setattr("core.desktop_shell.is_macos", lambda: False)
+
+    rgn_calls: list[tuple] = []
+    pos_notified: list[bool] = []
+    next_rgn = iter([201, 202, 203, 204])
+    fake_gdi32 = SimpleNamespace(
+        CreateRectRgn=lambda l, t, r, b: (rgn_calls.append(("rect", l, t, r, b)), next(next_rgn))[1],
+        CreateRoundRectRgn=lambda l, t, r, b, rx, ry: (rgn_calls.append(("round", l, t, r, b, rx, ry)), next(next_rgn))[1],
+        CombineRgn=lambda dst, a, b, mode: 1,
+        DeleteObject=lambda obj: 1,
+    )
+    fake_user32 = SimpleNamespace(
+        SetWindowRgn=lambda hwnd, rgn, redraw: (rgn_calls.append(("set", redraw)), 1)[1],
+        SetWindowPos=lambda *args: 1,
+        GetDpiForWindow=lambda hwnd: 144,
+    )
+    fake_dwmapi = SimpleNamespace(
+        DwmSetWindowAttribute=lambda *args: 0,
+        DwmExtendFrameIntoClientArea=lambda *args: 0,
+    )
+    monkeypatch.setattr("core.desktop_shell._win32_gdi32", lambda: fake_gdi32)
+    monkeypatch.setattr("core.desktop_shell._win32_user32", lambda: fake_user32)
+    monkeypatch.setattr("core.desktop_shell._win32_dwmapi", lambda: fake_dwmapi)
+
+    shell, windows = make_shell(tmp_path)
+    controller = SimpleNamespace(NotifyParentWindowPositionChanged=lambda: pos_notified.append(True))
+    webview_ctrl = SimpleNamespace(CoreWebView2Controller=controller)
+    windows[1].native = SimpleNamespace(
+        Handle=8888, InvokeRequired=False, scale_factor=1.5, ShowInTaskbar=True,
+        ClientSize=SimpleNamespace(Width=546, Height=642),
+        browser=SimpleNamespace(webview=webview_ctrl),
+    )
+
+    assert shell.set_hit_rects([[8, 364, 268, 56, 20, 0]]) == {"ok": True, "count": 1}
+    assert any(call[0] == "round" and call[5] == 60 and call[6] == 60 for call in rgn_calls)
+
+    shell._move_companion_window(100, 200)
+    assert pos_notified == [True]
+
+    # When tray icon is unavailable and settings is hidden, hide_companion falls back to opening settings.
+    shell.on_webview_started()
+    hidden = shell.hide_companion()
+    assert hidden["ok"] is True
+    assert hidden["companion_visible"] is False
+    assert hidden["settings_visible"] is True
+    assert hidden["fallback_settings"] is True
+
+
+def test_animator_click_feedback_pause_resume_and_blink_with_node() -> None:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not available")
+    script = r"""
+    const art = require('./static/pet-art.js');
+    const anim = require('./static/pet-animator.js');
+    const noop = () => {};
+    const ctx = {
+        setTransform: noop, clearRect: noop, save: noop, restore: noop,
+        translate: noop, rotate: noop, scale: noop, drawImage: noop,
+        beginPath: noop, ellipse: noop, fill: noop, stroke: noop,
+        createRadialGradient: () => ({ addColorStop: noop }),
+        createLinearGradient: () => ({ addColorStop: noop }),
+        fillRect: noop, fillText: noop, moveTo: noop, lineTo: noop,
+    };
+    const doc = { createElement: () => ({ width: 0, height: 0, getContext: () => ctx }) };
+    const canvas = { clientWidth: 176, clientHeight: 198, width: 0, height: 0, ownerDocument: doc, getContext: () => ctx };
+    global.requestAnimationFrame = () => 1;
+    global.cancelAnimationFrame = noop;
+    const instance = new anim.PetCanvasAnimator(canvas, { active: true, characterId: 'gemini', mood: 'idle', reducedMotion: false });
+    instance.commitState({ characterId: 'gemini', pose: 'idle', motion: 'bob' }, { naturalWidth: 384, naturalHeight: 384 }, false);
+    instance.triggerClickFeedback();
+    const afterClick = instance.getDiagnostics();
+    instance.pause();
+    const afterPause = instance.getDiagnostics();
+    instance.resume();
+    const afterResume = instance.getDiagnostics();
+    instance.setReducedMotion(true);
+    const afterReduced = instance.getDiagnostics();
+    console.log(JSON.stringify({
+        blinkMin: anim.BLINK_MIN_SECONDS,
+        blinkMax: anim.BLINK_MAX_SECONDS,
+        clickSec: anim.CLICK_FEEDBACK_SECONDS,
+        reboundSec: anim.DROP_REBOUND_SECONDS,
+        afterClick, afterPause, afterResume, afterReduced,
+    }));
+    """
+    proc = subprocess.run([node, "-e", script], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", check=True)
+    res = json.loads(proc.stdout)
+    assert res["blinkMin"] == 4.0 and res["blinkMax"] == 8.0
+    assert res["clickSec"] == 0.26 and res["reboundSec"] == 0.21
+    assert res["afterClick"]["clickFeedbackActive"] is True
+    assert res["afterClick"]["blinkPose"] == "pat"
+    assert res["afterClick"]["clickPose"] == "full"
+    assert res["afterPause"]["active"] is False and res["afterPause"]["clickFeedbackActive"] is False
+    assert res["afterResume"]["active"] is True
+    assert res["afterReduced"]["reducedMotion"] is True and res["afterReduced"]["frameRunning"] is False
+
+
+def test_windows_pet_animation_effect_hints() -> None:
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    index_html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+    settings_js = (ROOT / "static" / "settings.js").read_text(encoding="utf-8")
+    companion_html = (ROOT / "static" / "companion.html").read_text(encoding="utf-8")
+    companion_js = (ROOT / "static" / "companion.js").read_text(encoding="utf-8")
+    companion_css = (ROOT / "static" / "companion.css").read_text(encoding="utf-8")
+
+    assert "Windows 设置 → 辅助功能 → 视觉效果" in readme
+    assert "prefers-reduced-motion: reduce" in readme
+
+    assert "companion-motion-note" in index_html
+    assert "isWindows && config.companion_mode === 'pet'" in index_html
+    assert "Windows 设置 → 辅助功能 → 视觉效果" in index_html
+    assert "reducedMotionQuery" in settings_js
+    assert "检测到 Windows 系统「动画效果」已关闭" in settings_js
+
+    assert "platform === 'windows' && mode === 'pet' && reducedMotionActive" in companion_html
+    assert "reducedMotionActive: reducedMotion.matches" in companion_js
+    assert "this.reducedMotionActive = reducedMotion.matches;" in companion_js
+    assert ".motion-hint" in companion_css
+    assert "#ff0000" not in companion_css.lower()

@@ -62,7 +62,10 @@
              :aria-hidden="panelClosing ? 'true' : null" :inert="panelClosing"
              :aria-label="mode === 'pet' ? '桌宠互动面板' : '悬浮窗控制'" aria-keyshortcuts="Escape"
              @animationend="queueHitRects()"
-             @pointerdown="panelActivity()" @input="panelActivity()" @keydown="panelActivity()">
+             @pointerdown="onPanelPointerDown($event)" @input="panelActivity()"
+             @pointerenter="panelHovered = true; panelActivity()" @pointerleave="panelHovered = false; panelActivity()"
+             @pointermove="panelActivity()" @focusin="panelActivity()" @click="panelActivity()"
+             @change="panelActivity()" @keydown="panelActivity()">
         <svg class="speech-tail" x-show="mode === 'pet'" viewBox="0 0 23 22" aria-hidden="true">
             <path d="M0 1h18q-2 11 4 20Q9 17 2 3Z"></path>
         </svg>
@@ -81,6 +84,11 @@
                             x-text="mode === 'pet' ? '悬浮窗' : '桌宠'"></button>
                 </div>
             </header>
+
+            <p class="motion-hint" role="status" aria-live="polite"
+               x-show="platform === 'windows' && mode === 'pet' && reducedMotionActive">
+                Windows 系统「动画效果」已关闭，桌宠暂为静态模式；前往「设置 → 辅助功能 → 视觉效果」开启即可恢复 60fps 动效。
+            </p>
 
             <div class="reminder-banner" x-show="activeReminder" role="status" aria-live="polite">
                 <p x-text="activeReminder?.message"></p>
@@ -192,13 +200,20 @@
                 <div class="character-options" aria-label="切换桌宠角色">
                     <template x-for="pet in characterList" :key="pet.id">
                         <button type="button" class="character-dot" :style="'--character-accent:' + pet.accent"
-                                :aria-label="pet.name" :title="pet.name" :aria-pressed="characterId === pet.id"
-                                @click="choosePet(pet.id)"></button>
+                                :aria-label="'切换桌宠：' + pet.name" :title="'切换桌宠：' + pet.name + '（' + pet.title + '）'"
+                                :aria-pressed="characterId === pet.id"
+                                @click="choosePet(pet.id)" x-text="characterLabel(pet)"></button>
                     </template>
                 </div>
                 <button type="button" class="compact interact-btn" x-show="interactAction"
                         @click="triggerSignatureInteract()"
                         x-text="interactAction.icon + ' ' + interactAction.label"></button>
+                <button type="button" class="compact" @click="cycleSurface()" x-text="surfaceLabel"
+                        :title="'切换面板样式：毛玻璃 / 实色 / 高对比（当前：' + surfaceLabel + '）'"
+                        :aria-label="'切换面板样式，当前' + surfaceLabel"></button>
+                <button type="button" class="compact" x-show="desktopMode" @click="hideCompanion()"
+                        title="隐藏到系统托盘，可随时从托盘重新显示"
+                        x-text="mode === 'pet' ? '隐藏桌宠' : '隐藏悬浮窗'"></button>
                 <button type="button" class="quit compact" x-show="desktopMode" @click="quitApp()"
                         x-text="confirmQuit ? '确认退出？' : '退出'"></button>
             </footer>

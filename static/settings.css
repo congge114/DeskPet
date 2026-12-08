@@ -420,6 +420,19 @@ button { cursor: pointer; }
 }
 .tips-box strong { display: block; margin-bottom: 4px; color: var(--ink); }
 .tips-box ul { margin: 0; padding-left: 16px; display: grid; gap: 3px; }
+.companion-motion-note {
+    padding: 9px 11px;
+    border-radius: 11px;
+    border: .5px solid color-mix(in srgb, #B45309 38%, var(--hairline));
+    background: color-mix(in srgb, #F59E0B 12%, var(--surface-strong));
+    color: var(--ink);
+    font-size: 12px;
+    line-height: 1.48;
+}
+:root[data-theme="dark"] .companion-motion-note {
+    border-color: color-mix(in srgb, #FF9F0A 44%, var(--hairline));
+    background: color-mix(in srgb, #FF9F0A 14%, var(--surface-strong));
+}
 
 .error-banner {
     position: fixed;

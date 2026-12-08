@@ -22,6 +22,9 @@ class PetSettings(BaseModel):
     pet_character: str = "codex"
     pet_size: Literal["sm", "md", "lg"] = "md"
     companion_on_top: bool = True
+    companion_hide_taskbar: bool = True
+    companion_surface: Literal["glass", "solid", "high_contrast"] = "glass"
+    launch_at_login: bool = False
     pet_edge_cling_enabled: bool = True
     pet_edge_cling_delay_sec: int = Field(default=35, ge=10, le=600)
     pet_chatter_enabled: bool = True
@@ -112,14 +115,18 @@ class ConfigManager:
                     temporary_path.unlink(missing_ok=True)
         return settings
 
-    def update(self, patch: dict[str, Any]) -> PetSettings:
+    def preview_update(self, patch: dict[str, Any]) -> PetSettings:
         with self._lock:
             filtered = {
                 key: value for key, value in patch.items()
                 if key != "ai_api_key" or value is not None
             }
             merged = self.load().model_dump() | filtered
-            return self.save(PetSettings.model_validate(merged))
+            return PetSettings.model_validate(merged)
+
+    def update(self, patch: dict[str, Any]) -> PetSettings:
+        with self._lock:
+            return self.save(self.preview_update(patch))
 
     @staticmethod
     def public_dump(settings: PetSettings) -> dict[str, Any]:

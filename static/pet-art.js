@@ -36,6 +36,8 @@
             personality: "全能靠谱 · 班味高情商",
             accent: "#7A8FA8",
             hasBlink: true,
+            blinkPose: "blink",
+            clickPose: "chat",
             mouth: { x: 46, y: 43.5 },
             degradedMouth: { x: 42.4, y: 56.8 },
             derpEyes: {
@@ -136,6 +138,8 @@
             personality: "灵动花哨 · 反重力玩梗",
             accent: "#7B5CD6",
             hasBlink: false,
+            blinkPose: "pat",
+            clickPose: "full",
             mouth: { x: 56.5, y: 44.5 },
             derpEyes: {
                 skin: "#FDF1EB",
@@ -235,6 +239,8 @@
             personality: "温和谨慎 · 抱着 Clawd",
             accent: "#E88B3D",
             hasBlink: true,
+            blinkPose: "blink",
+            clickPose: "chat",
             mouth: { x: 45.5, y: 40.5 },
             derpEyes: {
                 skin: "#FDEEE5",
@@ -387,6 +393,8 @@
                 accent: pack.accent || "#5B8DEF",
                 isCustom: true,
                 hasBlink: Boolean(pack.has_blink && pack.sprite_urls.blink),
+                blinkPose: pack.has_blink && pack.sprite_urls.blink ? "blink" : null,
+                clickPose: pack.sprite_urls.full ? "full" : (pack.sprite_urls.pat ? "pat" : null),
                 mouth: pack.mouth || { x: 50, y: 46 },
                 spriteUrls: { ...pack.sprite_urls },
                 idleActions: ["stretch", "hum", "yawn", "full", "pass"],

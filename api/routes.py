@@ -11,8 +11,9 @@ import httpx
 from pydantic import BaseModel, Field, ValidationError
 
 from core.ai_chat import AIChatService
+from core.autostart import AutoStartError, AutoStartManager
 from core.character_packs import BUILTIN_CHARACTER_IDS, CharacterPackManager, MAX_SINGLE_IMAGE_BYTES, MAX_ZIP_BYTES
-from core.config import ConfigManager
+from core.config import ConfigManager, PetSettings
 from core.events import EventBus
 from core.pomodoro import PomodoroManager, PomodoroPhase
 from core.reminders import ReminderKind, ReminderManager
@@ -65,6 +66,7 @@ class AppServices:
         self.data_dir = data_dir
         self.config = ConfigManager(data_dir / "settings.json")
         self.event_bus = EventBus()
+        self.autostart = AutoStartManager()
         self.config_update_lock = asyncio.Lock()
         self.character_packs = CharacterPackManager(data_dir)
         self.pomodoro = PomodoroManager(self.config, self.event_bus)
@@ -75,6 +77,11 @@ class AppServices:
 
     async def initialize(self) -> None:
         await asyncio.to_thread(self.data_dir.mkdir, parents=True, exist_ok=True)
+        try:
+            settings = await asyncio.to_thread(self.config.load)
+            await asyncio.to_thread(self.autostart.sync_if_enabled, settings.launch_at_login)
+        except Exception:
+            logger.debug("Could not refresh login autostart entry on startup", exc_info=True)
         await self.reminders.start()
 
     async def close(self) -> None:
@@ -107,10 +114,22 @@ async def health() -> dict[str, Any]:
     return {"status": "ok", "app": APP_NAME, "version": APP_VERSION}
 
 
+def _config_payload(services: AppServices, settings: PetSettings, *, sync_autostart: bool = False) -> dict[str, Any]:
+    autostart_state = services.autostart.status()
+    payload = ConfigManager.public_dump(settings)
+    if sync_autostart and autostart_state.supported:
+        payload["launch_at_login"] = autostart_state.enabled
+    payload["launch_at_login_supported"] = autostart_state.supported
+    payload["launch_at_login_reason"] = autostart_state.reason
+    return payload
+
+
 @router.get("/config")
 async def get_config(request: Request, response: Response) -> dict[str, Any]:
+    services = _services(request)
+    settings = await asyncio.to_thread(services.config.load)
     response.headers["Cache-Control"] = "no-store"
-    return ConfigManager.public_dump(await asyncio.to_thread(_services(request).config.load))
+    return await asyncio.to_thread(_config_payload, services, settings, sync_autostart=True)
 
 
 @router.put("/config")
@@ -122,12 +141,18 @@ async def update_config(request: Request, response: Response, patch: dict[str, A
             if requested_char not in BUILTIN_CHARACTER_IDS and services.character_packs.get_pack(requested_char) is None:
                 raise HTTPException(422, f"Unknown pet_character: {requested_char}")
         try:
-            settings = await asyncio.to_thread(services.config.update, patch)
+            validated = await asyncio.to_thread(services.config.preview_update, patch)
         except ValidationError as exc:
             raise HTTPException(
                 422, exc.errors(include_url=False, include_input=False, include_context=False),
             ) from None
-        public = ConfigManager.public_dump(settings)
+        if "launch_at_login" in patch:
+            try:
+                await asyncio.to_thread(services.autostart.set_enabled, validated.launch_at_login)
+            except AutoStartError as exc:
+                raise HTTPException(400, str(exc)) from None
+        settings = await asyncio.to_thread(services.config.save, validated)
+        public = await asyncio.to_thread(_config_payload, services, settings)
         await services.event_bus.publish("config.updated", public)
         await services.pomodoro.on_config_updated()
         await services.reminders.on_config_updated(settings)
@@ -402,6 +427,11 @@ async def desktop_status(request: Request) -> dict[str, Any]:
 @router.post("/desktop/companion")
 async def show_desktop_companion(request: Request) -> dict[str, Any]:
     return await asyncio.to_thread(_desktop_shell(request).show_companion, True)
+
+
+@router.post("/desktop/companion/hide")
+async def hide_desktop_companion(request: Request) -> dict[str, Any]:
+    return await asyncio.to_thread(_desktop_shell(request).hide_companion)
 
 
 @router.post("/desktop/settings")

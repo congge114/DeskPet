@@ -170,6 +170,10 @@ button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
     border-radius: 20px;
 }
 .companion[data-side="left"] .floating-pill { left: 8px; right: auto; }
+.companion[data-platform="windows"] .floating-pill,
+.companion[data-platform="windows"] .panel.floating-card {
+    box-shadow: inset 0 1px 0 var(--glass-rim);
+}
 .floating-grip {
     min-width: 0;
     height: 100%;
@@ -287,6 +291,16 @@ button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
     text-overflow: ellipsis;
 }
 .speech { margin: 0; color: var(--ink); font-size: 12.5px; font-weight: 400; line-height: 1.48; }
+.motion-hint {
+    margin: 0;
+    padding: 7px 9px;
+    border-radius: 9px;
+    border: .5px solid color-mix(in srgb, var(--warn) 38%, transparent);
+    background: color-mix(in srgb, var(--warn) 12%, var(--control));
+    color: var(--ink);
+    font-size: 11.5px;
+    line-height: 1.45;
+}
 
 .control-block { display: grid; gap: 5px; }
 .block-label { font-size: 11px; font-weight: 600; color: var(--tertiary); letter-spacing: .01em; }
@@ -476,20 +490,28 @@ button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .panel .water-btn { flex: none; border-radius: 999px; padding: 2px 10px; font-size: 11.5px; }
 .action-error { margin: 0; color: var(--alert-ink); overflow-wrap: anywhere; font-size: 12px; }
 
-.panel-footer { min-height: 28px; border-top: .5px solid var(--hairline); padding-top: 5px; }
+.panel-footer {
+    min-height: 28px;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    gap: 4px;
+    border-top: .5px solid var(--hairline);
+    padding-top: 5px;
+}
 .panel-footer .quit { margin-left: auto; color: var(--quiet-ink); }
 .panel .character-dot {
-    display: grid;
-    place-items: center;
-    width: 28px;
-    min-height: 28px;
-    padding: 0;
-    border-color: transparent;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 24px;
+    padding: 2px 5px;
     background: transparent;
-    border-radius: 50%;
+    border-radius: 999px;
+    font-size: 11px;
+    white-space: nowrap;
 }
-.character-dot::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--character-accent); }
-.panel .character-dot[aria-pressed="true"] { border-color: var(--quiet-ink); }
+.character-dot::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--character-accent); }
+.panel .character-dot[aria-pressed="true"] { border-color: var(--quiet-ink); font-weight: 700; }
 
 @keyframes companion-pop-in {
     from { opacity: 0; transform: translate3d(14px, 18px, 0) scale(.66); }
@@ -547,12 +569,53 @@ button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
     .panel-content { padding-inline: 12px; }
 }
 
-:root[data-reduce-transparency] {
+:root[data-reduce-transparency],
+:root[data-surface="solid"],
+:root[data-surface="high_contrast"] {
     --glass-top: var(--solid-glass);
     --glass: var(--solid-glass);
     --glass-elevated: var(--solid-elevated);
     --glass-blur: none;
     --glass-text-shadow: none;
+}
+
+:root[data-surface="solid"] {
+    --control: #E8EDF5;
+    --control-hover: #D8E2F2;
+}
+:root[data-theme="dark"][data-surface="solid"] {
+    --control: #333849;
+    --control-hover: #41495D;
+}
+:root[data-surface="high_contrast"] {
+    --solid-glass: #FFFFFF;
+    --solid-elevated: #FFFFFF;
+    --hairline: #4A4A4A;
+    --ink: #101010;
+    --secondary: #161616;
+    --tertiary: #282828;
+    --quiet-ink: #161616;
+    --control: #ECEFF4;
+    --control-hover: #D8E3F6;
+    --accent: #004A9E;
+    --accent-hover: #00397A;
+}
+:root[data-theme="dark"][data-surface="high_contrast"] {
+    --solid-glass: #101012;
+    --solid-elevated: #1B1B1E;
+    --hairline: #A9ABB5;
+    --ink: #FFFFFF;
+    --secondary: #F7F7FA;
+    --tertiary: #E3E3E8;
+    --quiet-ink: #FFFFFF;
+    --control: #262A35;
+    --control-hover: #393F50;
+    --accent: #9ECBFF;
+    --accent-hover: #C4DFFF;
+    --accent-ink: #101012;
+}
+:root[data-surface="high_contrast"] :is(.panel, .floating-pill, .pet-status, .pet-chatter, .panel button, .chat-input) {
+    border-width: 1px;
 }
 
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {

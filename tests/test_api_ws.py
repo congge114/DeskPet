@@ -41,25 +41,35 @@ def test_config_roundtrip_validation_and_ws_sync(client: TestClient) -> None:
     assert data["pet_edge_cling_enabled"] is True
     assert data["pet_edge_cling_delay_sec"] == 35
     assert data["pet_chatter_enabled"] is True
+    assert data["companion_hide_taskbar"] is True
+    assert data["companion_surface"] == "glass"
+    assert "launch_at_login" in data
+    assert "launch_at_login_supported" in data
 
     with client.websocket_connect("/ws/events") as ws:
         updated = client.put("/api/config", json={
             "pet_character": "gemini",
             "pet_size": "lg",
             "theme": "dark",
+            "companion_surface": "high_contrast",
+            "companion_hide_taskbar": False,
             "pet_edge_cling_delay_sec": 60,
             "pet_chatter_enabled": False,
         })
         assert updated.status_code == 200
         assert updated.json()["pet_character"] == "gemini"
+        assert updated.json()["companion_surface"] == "high_contrast"
+        assert updated.json()["companion_hide_taskbar"] is False
         event = ws.receive_json()
         assert event["event"] == "config.updated"
         assert event["payload"]["pet_character"] == "gemini"
         assert event["payload"]["pet_size"] == "lg"
+        assert event["payload"]["companion_surface"] == "high_contrast"
         assert event["payload"]["pet_chatter_enabled"] is False
 
     for bad_patch in (
         {"companion_mode": "off"},
+        {"companion_surface": "neon"},
         {"pet_character": "unknown"},
         {"pet_size": "xxl"},
         {"pet_edge_cling_delay_sec": 5},
@@ -107,6 +117,7 @@ def test_desktop_api_bridge_and_origin_guard(client: TestClient) -> None:
     shell.status.return_value = {"desktop_mode": True, "settings_visible": False, "companion_visible": True, "expanded_mode": "collapsed"}
     shell.open_settings_window.return_value = {"ok": True, "settings_visible": True, "companion_visible": True}
     shell.show_companion.return_value = {"ok": True, "settings_visible": False, "companion_visible": True}
+    shell.hide_companion.return_value = {"ok": True, "settings_visible": False, "companion_visible": False}
     shell.quit_app.return_value = {"ok": True, "quitting": True}
     client.app.state.desktop_shell = shell
 
@@ -117,5 +128,7 @@ def test_desktop_api_bridge_and_origin_guard(client: TestClient) -> None:
     shell.open_settings_window.assert_called_once_with(False)
     assert client.post("/api/desktop/companion").json()["companion_visible"] is True
     shell.show_companion.assert_called_once_with(True)
+    assert client.post("/api/desktop/companion/hide").json()["companion_visible"] is False
+    shell.hide_companion.assert_called_once_with()
     assert client.post("/api/desktop/quit").json()["quitting"] is True
     shell.quit_app.assert_called_once_with()

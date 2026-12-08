@@ -28,11 +28,15 @@
             let lastSequence = 0;
             let stopped = false;
             const systemTheme = matchMedia("(prefers-color-scheme: dark)");
+            const reducedMotionQuery = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
+            let onReducedMotionChange = null;
 
             return {
-                appVersion: "1.0.0",
+                appVersion: "1.1.0",
                 activeTab: "characters",
                 desktopMode: false,
+                isWindows: /win/i.test(globalThis.navigator?.platform || globalThis.navigator?.userAgent || ""),
+                reducedMotion: Boolean(reducedMotionQuery?.matches),
                 confirmQuit: false,
                 statusMessage: "",
                 errorMessage: "",
@@ -50,6 +54,11 @@
                     pet_character: "codex",
                     pet_size: "md",
                     companion_on_top: true,
+                    companion_hide_taskbar: true,
+                    companion_surface: "glass",
+                    launch_at_login: false,
+                    launch_at_login_supported: true,
+                    launch_at_login_reason: null,
                     pet_edge_cling_enabled: true,
                     pet_edge_cling_delay_sec: 35,
                     pet_chatter_enabled: true,
@@ -96,6 +105,11 @@
                     { id: "dark", label: "深色" },
                     { id: "system", label: "跟随系统" },
                 ],
+                surfaceOptions: [
+                    { id: "glass", label: "液态玻璃" },
+                    { id: "solid", label: "实色" },
+                    { id: "high_contrast", label: "高对比" },
+                ],
                 sizeOptions: [
                     { id: "sm", label: "小巧 85%" },
                     { id: "md", label: "标准 100%" },
@@ -129,6 +143,14 @@
                         this.activeTab = savedTab;
                     }
                     systemTheme.addEventListener("change", this._themeListener = () => this.applyTheme());
+                    if (reducedMotionQuery) {
+                        onReducedMotionChange = (event) => {
+                            this.reducedMotion = Boolean(event.matches);
+                            animator?.setReducedMotion?.(this.reducedMotion);
+                        };
+                        if (reducedMotionQuery.addEventListener) reducedMotionQuery.addEventListener("change", onReducedMotionChange);
+                        else if (reducedMotionQuery.addListener) reducedMotionQuery.addListener(onReducedMotionChange);
+                    }
                     window.addEventListener("pywebviewready", this._desktopListener = () => this.refreshDesktop());
                     window.addEventListener("focus", this._focusListener = () => this.refreshNativeTransparency());
                     window.addEventListener("pagehide", this._pageListener = (event) => {
@@ -168,6 +190,10 @@
                     animator?.destroy();
                     socket?.close();
                     systemTheme.removeEventListener("change", this._themeListener);
+                    if (reducedMotionQuery && onReducedMotionChange) {
+                        if (reducedMotionQuery.removeEventListener) reducedMotionQuery.removeEventListener("change", onReducedMotionChange);
+                        else if (reducedMotionQuery.removeListener) reducedMotionQuery.removeListener(onReducedMotionChange);
+                    }
                     window.removeEventListener("pywebviewready", this._desktopListener);
                     window.removeEventListener("focus", this._focusListener);
                     window.removeEventListener("pagehide", this._pageListener);
@@ -241,10 +267,10 @@
                     this.previewSeed++;
                     this.syncPreview();
                 },
-                flashStatus(text) {
+                flashStatus(text, duration = 2400) {
                     this.statusMessage = text;
                     clearTimeout(statusTimer);
-                    statusTimer = setTimeout(() => { this.statusMessage = ""; }, 2400);
+                    statusTimer = setTimeout(() => { this.statusMessage = ""; }, duration);
                 },
 
                 async loadInitial() {
@@ -273,13 +299,18 @@
 
                 async saveConfig(patch) {
                     this.errorMessage = "";
+                    const previousMode = this.config.companion_mode;
                     try {
                         const updated = await request("/api/config", "PUT", patch);
                         if (stopped) return;
                         this.config = { ...this.config, ...updated };
                         this.applyTheme();
                         this.syncPreview();
-                        this.flashStatus("已实时同步");
+                        if (this.isWindows && this.config.companion_mode === "pet" && previousMode !== "pet" && this.reducedMotion) {
+                            this.flashStatus("已切到桌宠：检测到 Windows 系统「动画效果」已关闭，可在 设置 → 辅助功能 → 视觉效果 开启", 6000);
+                        } else {
+                            this.flashStatus("已实时同步");
+                        }
                     } catch (error) {
                         this.errorMessage = `保存设置失败 · ${error.message}`;
                     }
@@ -457,8 +488,21 @@
                     try {
                         if (window.pywebview?.api?.show_companion) await nativeCall("show_companion");
                         else await request("/api/desktop/companion", "POST");
+                        if (this.isWindows && this.config.companion_mode === "pet" && this.reducedMotion) {
+                            this.flashStatus("检测到 Windows 系统「动画效果」已关闭，桌宠暂为静态模式；可在 设置 → 辅助功能 → 视觉效果 开启", 6000);
+                        }
                     } catch (error) {
                         this.errorMessage = `切换桌宠失败 · ${error.message}`;
+                    }
+                },
+                async hideCompanionToTray() {
+                    this.errorMessage = "";
+                    try {
+                        if (window.pywebview?.api?.hide_companion) await nativeCall("hide_companion");
+                        else await request("/api/desktop/companion/hide", "POST");
+                        this.flashStatus("已隐藏到系统托盘");
+                    } catch (error) {
+                        this.errorMessage = `隐藏桌宠失败 · ${error.message}`;
                     }
                 },
                 async quitApp() {
