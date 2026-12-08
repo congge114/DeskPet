@@ -3,6 +3,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
+import signal
+import webbrowser
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -17,7 +20,8 @@ from core.config import ConfigManager, PetSettings
 from core.events import EventBus
 from core.pomodoro import PomodoroManager, PomodoroPhase
 from core.reminders import ReminderKind, ReminderManager
-from core.version import APP_NAME, APP_VERSION
+from core.updater import AppUpdater, UpdateStatus, _is_allowed_update_url
+from core.version import APP_NAME, APP_VERSION, GITHUB_RELEASES_WEB
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api")
@@ -61,11 +65,20 @@ class ChatClearRequest(BaseModel):
     character_id: str | None = Field(default=None, max_length=32)
 
 
+class UpdateCheckRequest(BaseModel):
+    force: bool = False
+
+
+class UpdateIgnoreRequest(BaseModel):
+    version: str | None = Field(default=None, max_length=64)
+
+
 class AppServices:
     def __init__(self, data_dir: Path) -> None:
         self.data_dir = data_dir
         self.config = ConfigManager(data_dir / "settings.json")
         self.event_bus = EventBus()
+        self.updater = AppUpdater(data_dir, self.config, self.event_bus)
         self.autostart = AutoStartManager()
         self.config_update_lock = asyncio.Lock()
         self.character_packs = CharacterPackManager(data_dir)
@@ -85,6 +98,7 @@ class AppServices:
         await self.reminders.start()
 
     async def close(self) -> None:
+        await self.updater.close()
         await self.pomodoro.close()
         await self.reminders.close()
 
@@ -163,6 +177,58 @@ async def update_config(request: Request, response: Response, patch: dict[str, A
                 logger.warning("Could not apply desktop companion settings")
     response.headers["Cache-Control"] = "no-store"
     return public
+
+
+@router.get("/update/status")
+async def update_status(request: Request, response: Response) -> UpdateStatus:
+    response.headers["Cache-Control"] = "no-store"
+    return _services(request).updater.get_status()
+
+
+@router.post("/update/check")
+async def check_update(request: Request, args: UpdateCheckRequest | None = None) -> UpdateStatus:
+    _same_origin_guard(request)
+    return await _services(request).updater.check_for_updates(force=args.force if args else False)
+
+
+@router.post("/update/open-release")
+async def open_update_release(request: Request) -> dict[str, bool]:
+    _same_origin_guard(request)
+    url = _services(request).updater.get_status().release_url or GITHUB_RELEASES_WEB
+    if not _is_allowed_update_url(url):
+        raise HTTPException(400, "更新地址不受信任")
+    return {"opened": await asyncio.to_thread(webbrowser.open, url)}
+
+
+@router.post("/update/install")
+async def install_update(request: Request) -> UpdateStatus:
+    _same_origin_guard(request)
+    services = _services(request)
+    shell = getattr(request.app.state, "desktop_shell", None)
+
+    def restart() -> None:
+        if shell is not None:
+            shell.quit_app()
+        else:
+            os.kill(os.getpid(), signal.SIGTERM)
+
+    try:
+        return await services.updater.start_install(restart)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
+@router.post("/update/ignore")
+async def ignore_update(request: Request, args: UpdateIgnoreRequest) -> UpdateStatus:
+    _same_origin_guard(request)
+    services = _services(request)
+    async with services.config_update_lock:
+        try:
+            return await services.updater.set_ignored_version(args.version)
+        except ValidationError as exc:
+            raise HTTPException(
+                422, exc.errors(include_url=False, include_input=False, include_context=False),
+            ) from None
 
 
 @router.post("/pet/action")

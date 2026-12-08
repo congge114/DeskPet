@@ -61,6 +61,40 @@
         return Object.keys(distances).reduce((nearest, edge) => distances[edge] < distances[nearest] ? edge : nearest);
     }
 
+    function buildSpeechBubblePath(width, height, side, vside, inset = 0) {
+        if (width < 80 || height < 60) return "";
+        const tailHeight = 13;
+        const bottom = height - tailHeight - inset;
+        const radius = Math.min(20, Math.floor((width - 2 * inset) / 4), Math.floor((bottom - inset) / 2));
+        const left = inset;
+        const top = inset;
+        const right = width - inset;
+        const rx = Math.max(inset + radius + 30, right - radius - 2);
+        const lx = Math.max(inset + radius + 6, rx - 28);
+        const tipX = Math.min(right - 7, rx + 11);
+        const tipY = height - inset;
+        const flipX = side === "left";
+        const flipY = vside === "top";
+        const point = (x, y) => [+(flipX ? width - x : x).toFixed(2), +(flipY ? height - y : y).toFixed(2)].join(" ");
+        const arc = (x, y) => `A ${radius} ${radius} 0 0 ${flipX === flipY ? 1 : 0} ${point(x, y)}`;
+        return [
+            `M ${point(left + radius, top)}`,
+            `L ${point(right - radius, top)}`,
+            arc(right, top + radius),
+            `L ${point(right, bottom - radius)}`,
+            arc(right - radius, bottom),
+            `L ${point(rx, bottom)}`,
+            `C ${point(rx + 1.5, bottom + 5)} ${point(tipX - 3, tipY - 3.5)} ${point(tipX, tipY - 1.5)}`,
+            `Q ${point(tipX + 1, tipY + .1)} ${point(tipX - 2.2, tipY - .4)}`,
+            `C ${point(lx + 18, tipY - 1.2)} ${point(lx + 9, bottom + .5)} ${point(lx, bottom)}`,
+            `L ${point(left + radius, bottom)}`,
+            arc(left, bottom - radius),
+            `L ${point(left, top + radius)}`,
+            arc(left + radius, top),
+            "Z",
+        ].join(" ");
+    }
+
     async function request(path, method = "GET", body) {
         const options = { method, cache: "no-store" };
         if (body !== undefined) {
@@ -140,6 +174,15 @@
                 walkFacing: null,
                 bubbleSide: "right",
                 bubbleVSide: "bottom",
+                bubbleBoxW: 0,
+                bubbleBoxH: 0,
+                bubblePathD: "",
+                bubbleStrokeD: "",
+                bubbleInnerD: "",
+                bubbleClipPath: "",
+                updateState: { state: "idle", update_available: false, can_self_update: false, ignored: false },
+                updateChecking: false,
+                updateCheckTimer: null,
                 lastActiveAt: Date.now(),
                 waking: false,
                 pomodoro: {
@@ -195,6 +238,9 @@
                     document.addEventListener("mousedown", this._panelGuardListener, true);
                     this.$watch("animationKey", () => this.syncAnimator());
                     this.$watch("hitLayoutKey", () => this.queueHitRects());
+                    for (const key of ["bubbleSide", "bubbleVSide", "mode", "showUpdateBanner"]) {
+                        this.$watch(key, () => this.queueHitRects());
+                    }
                     this.$watch("chatterLine", () => { if (this.platform === "windows") this.queueHitRects(); });
                     this.$watch("idleActionEligible", () => this.scheduleIdleAction());
                     this.$watch("canPlayIdle", (eligible) => {
@@ -216,7 +262,13 @@
                             if (animationsPaused) animator.pause?.();
                             this.syncAnimator();
                         }
-                        if (window.ResizeObserver) hitObserver = new window.ResizeObserver(() => this.syncHitRects());
+                        if (window.ResizeObserver) {
+                            hitObserver = new window.ResizeObserver(() => {
+                                this.syncBubbleGeometry();
+                                this.syncHitRects();
+                            });
+                        }
+                        this.syncBubbleGeometry();
                         this.syncHitRects();
                     });
                     this.syncWindowSize();
@@ -228,17 +280,24 @@
 
                 async loadInitialState() {
                     try {
-                        const [packsData, config, pomo, rem] = await Promise.all([
+                        const [packsData, config, pomo, rem, update] = await Promise.all([
                             request("/api/characters").catch(() => ({ custom_packs: [] })),
                             request("/api/config"),
                             request("/api/pomodoro/status").catch(() => null),
                             request("/api/reminders/status").catch(() => null),
+                            request("/api/update/status").catch(() => null),
                         ]);
                         if (stopped) return;
                         this.applyCustomCharacters(packsData?.custom_packs || []);
                         this.applyConfig(config, true);
                         if (pomo) this.pomodoro = pomo;
                         if (rem) this.reminders = rem;
+                        if (update) this.updateState = update;
+                        if (config.auto_check_updates !== false && this.updateState.state === "idle") {
+                            this.updateCheckTimer = setTimeout(() => {
+                                if (!stopped && this.updateState.state === "idle") this.checkForUpdates(false);
+                            }, 4000);
+                        }
                         await this.loadChatHistory();
                     } catch (error) {
                         if (!stopped) this.reportError("无法加载桌宠设置", error);
@@ -251,7 +310,7 @@
                     stopped = true;
                     for (const timer of [reconnectTimer, speakTimer, quitTimer, idleActionTimer,
                         patHoverTimer, patTimer, chatterTimer, interactTimer, edgeTimer, peekTimer, peekEndTimer,
-                        autoCollapseTimer, blurTimer, panelCloseTimer, patComboTimer]) clearTimeout(timer);
+                        autoCollapseTimer, blurTimer, panelCloseTimer, patComboTimer, this.updateCheckTimer]) clearTimeout(timer);
                     for (const frame of [dragFrame, walkFrame, wakeFrame]) cancelAnimationFrame(frame);
                     resolveWakeFrame?.();
                     animator?.destroy();
@@ -431,8 +490,23 @@
                     hitQueued = true;
                     this.$nextTick(() => {
                         hitQueued = false;
+                        this.syncBubbleGeometry();
                         this.syncHitRects();
                     });
+                },
+                syncBubbleGeometry() {
+                    if (stopped || this.mode !== "pet") return;
+                    const panel = this.$root.querySelector(".panel");
+                    const width = panel?.offsetWidth || 0;
+                    const height = panel?.offsetHeight || 0;
+                    if (!width || !height) return;
+                    const { bubbleSide, bubbleVSide } = this;
+                    this.bubbleBoxW = width;
+                    this.bubbleBoxH = height;
+                    this.bubblePathD = buildSpeechBubblePath(width, height, bubbleSide, bubbleVSide);
+                    this.bubbleStrokeD = buildSpeechBubblePath(width, height, bubbleSide, bubbleVSide, .625);
+                    this.bubbleInnerD = buildSpeechBubblePath(width, height, bubbleSide, bubbleVSide, 1.5);
+                    this.bubbleClipPath = this.bubblePathD ? `path("${this.bubblePathD}")` : "";
                 },
                 async syncHitRects() {
                     if (stopped || quitting || !this.$root) return;
@@ -1017,6 +1091,7 @@
                     if (view !== "collapsed") this.speak();
                     else this.interactSpeech = "";
                     this.panelActivity();
+                    this.queueHitRects();
                     this.syncWindowSize();
                 },
                 collapse(restoreFocus = false, reason = "manual") {
@@ -1055,6 +1130,80 @@
                     } catch (error) {
                         this.reportError("无法隐藏窗口", error);
                     }
+                },
+                get updateBusy() {
+                    return ["downloading", "verifying", "installing", "restarting", "applying"].includes(this.updateState.state);
+                },
+                get updateAvailableBanner() {
+                    return Boolean(this.updateState.update_available && !this.updateState.ignored);
+                },
+                get showUpdateBanner() {
+                    return this.updateBusy || this.updateAvailableBanner;
+                },
+                get updateStageText() {
+                    const labels = {
+                        downloading: "正在下载更新…",
+                        verifying: "正在验证更新…",
+                        installing: "正在安装更新…",
+                        applying: "正在应用更新…",
+                        restarting: "正在重启…",
+                    };
+                    return labels[this.updateState.state] || "正在更新…";
+                },
+                get updateProgressValue() {
+                    return Math.max(0, Math.min(100, Number(this.updateState.progress_percent ?? this.updateState.progress) || 0));
+                },
+                async checkForUpdates(force = true) {
+                    if (this.updateChecking || this.updateBusy) return;
+                    this.updateChecking = true;
+                    try {
+                        const update = await request("/api/update/check", "POST", { force });
+                        if (update?.state) this.updateState = update;
+                    } catch (error) {
+                        if (force) this.reportError("无法检查更新", error);
+                    } finally {
+                        this.updateChecking = false;
+                    }
+                },
+                async installUpdate() {
+                    if (this.updateBusy || !this.updateAvailableBanner || !this.updateState.can_self_update) return;
+                    try {
+                        const update = await request("/api/update/install", "POST");
+                        if (update?.state) this.updateState = update;
+                    } catch (error) {
+                        this.reportError("无法安装更新", error);
+                    }
+                },
+                async ignoreUpdate() {
+                    const version = this.updateState.latest_version;
+                    if (this.updateBusy || !version) return;
+                    try {
+                        const update = await request("/api/update/ignore", "POST", { version });
+                        if (update?.state) this.updateState = update;
+                        else if (this.updateState.latest_version === version) this.updateState.ignored = true;
+                    } catch (error) {
+                        this.reportError("无法忽略更新", error);
+                    }
+                },
+                openUpdateDetails() {
+                    const url = this.updateState.release_url;
+                    if (this.desktopMode) {
+                        if (!url) return this.openSettingsWindow();
+                        return request("/api/update/open-release", "POST")
+                            .catch(() => this.openSettingsWindow());
+                    }
+                    if (typeof url === "string" && /^https?:\/\//i.test(url)) {
+                        window.open(url, "_blank", "noopener,noreferrer");
+                    } else {
+                        this.openSettingsWindow();
+                    }
+                },
+                onUpdateFooterClick() {
+                    if (this.updateAvailableBanner) {
+                        if (this.updateState.can_self_update) return this.installUpdate();
+                        return this.openUpdateDetails();
+                    }
+                    return this.checkForUpdates();
                 },
                 async openSettingsWindow() {
                     lastClickAt = -Infinity;
@@ -1571,6 +1720,8 @@
                     if (stopped) return;
                     if (event === "config.updated") {
                         this.applyConfig(payload);
+                    } else if (event === "update.status" && payload) {
+                        this.updateState = payload;
                     } else if (event === "pet.action" && payload?.action) {
                         this.handleRemoteAction(payload.action, payload.speech || null);
                     } else if (event === "characters.updated") {

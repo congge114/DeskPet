@@ -24,7 +24,7 @@
 
     document.addEventListener("alpine:init", () => {
         Alpine.data("deskPetSettings", () => {
-            let socket, reconnectTimer, statusTimer, quitTimer, animator;
+            let socket, reconnectTimer, statusTimer, quitTimer, updateCheckTimer, animator;
             let lastSequence = 0;
             let stopped = false;
             const systemTheme = matchMedia("(prefers-color-scheme: dark)");
@@ -32,7 +32,7 @@
             let onReducedMotionChange = null;
 
             return {
-                appVersion: "1.1.3",
+                appVersion: "1.2.0",
                 activeTab: "characters",
                 desktopMode: false,
                 isWindows: /win/i.test(globalThis.navigator?.platform || globalThis.navigator?.userAgent || ""),
@@ -48,7 +48,18 @@
                 testingAi: false,
                 aiTestResult: "",
                 packBusy: false,
+                updateState: {
+                    current_version: "1.2.0",
+                    state: "idle",
+                    update_available: false,
+                    can_self_update: false,
+                    ignored: false,
+                },
+                updateChecking: false,
+                updateError: "",
                 config: {
+                    auto_check_updates: true,
+                    ignored_update_version: null,
                     theme: "light",
                     companion_mode: "pet",
                     pet_character: "codex",
@@ -187,6 +198,7 @@
                     clearTimeout(reconnectTimer);
                     clearTimeout(statusTimer);
                     clearTimeout(quitTimer);
+                    clearTimeout(updateCheckTimer);
                     animator?.destroy();
                     socket?.close();
                     systemTheme.removeEventListener("change", this._themeListener);
@@ -275,12 +287,13 @@
 
                 async loadInitial() {
                     try {
-                        const [health, packsData, cfg, pomo, rem] = await Promise.all([
+                        const [health, packsData, cfg, pomo, rem, update] = await Promise.all([
                             request("/api/health"),
                             request("/api/characters"),
                             request("/api/config"),
                             request("/api/pomodoro/status"),
                             request("/api/reminders/status"),
+                            request("/api/update/status"),
                         ]);
                         if (stopped) return;
                         if (health?.version) this.appVersion = health.version;
@@ -291,10 +304,108 @@
                         if (rem) this.reminders = rem;
                         this.applyTheme();
                         this.syncPreview();
+                        this.applyUpdateState(update);
                         this.connectEvents();
+                        updateCheckTimer = setTimeout(() => {
+                            if (this.config.auto_check_updates !== false && this.updateState.state === "idle") {
+                                this.checkForUpdates(false, { silent: true });
+                            }
+                        }, 3500);
                     } catch (error) {
                         if (!stopped) this.errorMessage = `加载失败 · ${error.message}`;
                     }
+                },
+
+                get updateBusy() {
+                    return ["downloading", "verifying", "extracting", "installing"].includes(this.updateState.state);
+                },
+                get updateAvailableBanner() {
+                    return this.updateState.update_available && !this.updateState.ignored;
+                },
+                get showUpdateBanner() {
+                    return this.updateBusy || this.updateAvailableBanner;
+                },
+                get updateBadge() {
+                    if (this.updateBusy || this.updateChecking || this.updateState.state === "checking") {
+                        return { text: this.updateStageText, tone: "info" };
+                    }
+                    if (this.updateState.state === "error") return { text: "更新失败", tone: "bad" };
+                    if (this.updateState.ignored) return { text: "已忽略", tone: "dim" };
+                    if (this.updateAvailableBanner) return { text: "有新版本", tone: "info" };
+                    if (this.updateState.state === "up_to_date") return { text: "已是最新版", tone: "good" };
+                    return { text: "尚未检查", tone: "dim" };
+                },
+                get updateStageText() {
+                    return {
+                        downloading: "正在下载更新",
+                        verifying: "正在校验更新",
+                        extracting: "正在解压更新",
+                        installing: "正在安装并重启",
+                    }[this.updateState.state] || "正在检查更新";
+                },
+                get updateProgressValue() {
+                    return this.updateState.progress_percent ?? null;
+                },
+                get updateProgressText() {
+                    return this.updateProgressValue === null ? this.updateStageText : `${Math.round(this.updateProgressValue)}%`;
+                },
+                applyUpdateState(status) {
+                    if (status && !stopped) this.updateState = status;
+                },
+                async checkForUpdates(force = true, opts = {}) {
+                    if (this.updateChecking || this.updateBusy || this.updateState.state === "checking") return;
+                    this.updateChecking = true;
+                    this.updateError = "";
+                    try {
+                        this.applyUpdateState(await request("/api/update/check", "POST", { force }));
+                    } catch (error) {
+                        if (!opts.silent) this.updateError = error.message;
+                    } finally {
+                        this.updateChecking = false;
+                    }
+                },
+                async installUpdate() {
+                    if (this.updateBusy || this.updateChecking || !this.updateState.can_self_update) return;
+                    this.updateChecking = true;
+                    this.updateError = "";
+                    try {
+                        this.applyUpdateState(await request("/api/update/install", "POST"));
+                    } catch (error) {
+                        this.updateError = error.message;
+                        this.openUpdateSection();
+                    } finally {
+                        this.updateChecking = false;
+                    }
+                },
+                ignoreCurrentUpdate() {
+                    if (this.updateState.latest_version) return this.setIgnoredUpdate(this.updateState.latest_version);
+                },
+                clearIgnoredUpdate() {
+                    return this.setIgnoredUpdate(null);
+                },
+                async setIgnoredUpdate(version) {
+                    this.updateError = "";
+                    try {
+                        this.applyUpdateState(await request("/api/update/ignore", "POST", { version }));
+                        this.config.ignored_update_version = version;
+                    } catch (error) {
+                        this.updateError = error.message;
+                        this.openUpdateSection();
+                    }
+                },
+                async openReleasePage(event) {
+                    if (!this.desktopMode) return;
+                    event.preventDefault();
+                    this.updateError = "";
+                    try {
+                        await request("/api/update/open-release", "POST");
+                    } catch (error) {
+                        this.updateError = error.message;
+                    }
+                },
+                openUpdateSection() {
+                    this.setTab("appearance");
+                    this.$nextTick(() => document.getElementById("update-card")?.scrollIntoView({ block: "nearest" }));
                 },
 
                 async saveConfig(patch) {
@@ -535,6 +646,8 @@
                             this.config = { ...this.config, ...frame.payload };
                             this.applyTheme();
                             this.syncPreview();
+                        } else if (frame.event === "update.status") {
+                            this.applyUpdateState(frame.payload);
                         } else if (frame.event === "characters.updated") {
                             this.applyCustomPacks(frame.payload?.custom_packs || []);
                         } else if ((frame.event === "pomodoro.updated" || frame.event === "pomodoro.completed") && frame.payload) {

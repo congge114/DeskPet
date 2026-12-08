@@ -474,3 +474,54 @@ button { cursor: pointer; }
 @media (prefers-reduced-motion: reduce) {
     .pet-card { transition: none; }
 }
+
+.version-pill { cursor: pointer; }
+.version-pill:hover { background: var(--control-hover); }
+.version-pill.has-update::after {
+    content: "";
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    margin-inline-start: 5px;
+    border-radius: 50%;
+    background: var(--accent);
+}
+.update-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 10px 16px;
+    padding: 12px clamp(12px, 3vw, 32px);
+    border-bottom: 1px solid var(--hairline);
+    background: color-mix(in oklab, var(--accent) 9%, var(--surface-strong));
+}
+.update-card.span-full { grid-column: 1 / -1; }
+.update-meta, .update-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+.update-card .update-meta, .update-card .update-actions { margin-block: 10px; }
+.update-actions a { text-decoration: none; }
+.update-progress { width: min(200px, 100%); accent-color: var(--accent); }
+.update-chip {
+    --chip-color: var(--tertiary);
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 12px;
+    color: var(--chip-color);
+    background: color-mix(in oklab, var(--chip-color) 12%, transparent);
+}
+.update-chip.good { --chip-color: light-dark(#16734D, #77D9AC); }
+.update-chip.info { --chip-color: var(--accent); }
+.update-chip.dim { --chip-color: var(--tertiary); }
+.update-chip.bad { --chip-color: var(--danger); }
+.update-notes {
+    border-top: 1px solid var(--hairline);
+    padding-top: 10px;
+}
+.update-notes summary { cursor: pointer; }
+.update-notes p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.update-error { color: var(--danger); overflow-wrap: anywhere; }

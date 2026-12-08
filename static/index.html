@@ -19,7 +19,10 @@
             <img class="brand-icon" src="/static/favicon.png" alt="" width="24" height="24">
             <div>
                 <h1>DeskPet</h1>
-                <span class="version-pill" x-text="'v' + appVersion"></span>
+                <button type="button" class="version-pill" :class="{ 'has-update': updateAvailableBanner }"
+                        @click="openUpdateSection()"
+                        :title="updateAvailableBanner ? ('发现新版本 v' + updateState.latest_version) : '检查软件更新'"
+                        x-text="'v' + appVersion"></button>
             </div>
         </div>
         <nav class="main-tabs" role="tablist" aria-label="设置分类">
@@ -38,6 +41,25 @@
                     x-text="confirmQuit ? '确认退出？' : '退出应用'"></button>
         </div>
     </header>
+    <aside class="update-bar" x-show="showUpdateBanner" aria-label="软件更新">
+        <div class="update-meta" aria-live="polite">
+            <strong x-text="updateBusy ? updateStageText : ('发现新版本 v' + (updateState.latest_version || ''))"></strong>
+            <span class="update-chip dim" x-text="'当前 v' + updateState.current_version"></span>
+            <span class="hint" x-show="!updateState.can_self_update" x-text="updateState.self_update_reason"></span>
+        </div>
+        <div class="update-meta" x-show="updateBusy">
+            <progress class="update-progress" :value="updateProgressValue" max="100" aria-label="更新进度"></progress>
+            <span x-text="updateProgressText"></span>
+        </div>
+        <div class="update-actions">
+            <button type="button" class="btn btn-primary" x-show="updateState.can_self_update && !updateBusy"
+                    :disabled="updateChecking" @click="installUpdate()">立即更新并重启</button>
+            <a class="btn btn-ghost" x-show="!updateState.can_self_update && updateState.release_url"
+               :href="updateState.release_url" target="_blank" rel="noopener noreferrer" @click="openReleasePage($event)">前往 GitHub 下载</a>
+            <button type="button" class="btn btn-ghost" @click="openUpdateSection()">查看详情</button>
+            <button type="button" class="btn btn-ghost" x-show="!updateBusy" @click="ignoreCurrentUpdate()">忽略此版本</button>
+        </div>
+    </aside>
 
     <main class="workspace">
         <!-- Tab 1: Characters & 60fps Preview -->
@@ -126,6 +148,49 @@
 
         <!-- Tab 2: Appearance & Edge Cling -->
         <section class="tab-grid two-col" x-show="activeTab === 'appearance'">
+            <article class="card update-card span-full" id="update-card">
+                <div class="card-head">
+                    <h2>软件更新</h2>
+                    <span class="update-chip" :class="updateBadge.tone" x-text="updateBadge.text" role="status"></span>
+                </div>
+                <div class="update-meta">
+                    <span x-text="'当前版本 v' + updateState.current_version"></span>
+                    <span x-show="updateState.latest_version" x-text="'最新版本 v' + updateState.latest_version"></span>
+                    <time class="hint" x-show="updateState.checked_at" :datetime="updateState.checked_at"
+                          x-text="updateState.checked_at && ('上次检查 ' + new Date(updateState.checked_at).toLocaleString())"></time>
+                </div>
+                <label class="toggle-row">
+                    <span>
+                        <strong>启动时自动检查新版本</strong>
+                        <small>应用打开后在后台静默检查 GitHub Releases 是否有新版本</small>
+                    </span>
+                    <input type="checkbox" :checked="config.auto_check_updates"
+                           @change="saveConfig({ auto_check_updates: $event.target.checked })">
+                </label>
+                <div class="update-meta" x-show="updateBusy">
+                    <progress class="update-progress" :value="updateProgressValue" max="100" aria-label="更新进度"></progress>
+                    <span x-text="updateProgressText"></span>
+                </div>
+                <p class="hint" x-show="!updateState.can_self_update && updateState.self_update_reason"
+                   x-text="updateState.self_update_reason"></p>
+                <p class="update-error" role="alert" x-show="updateError || updateState.error"
+                   x-text="updateError || updateState.error"></p>
+                <div class="update-actions">
+                    <button type="button" class="btn btn-ghost"
+                            :disabled="updateChecking || updateBusy || updateState.state === 'checking'"
+                            @click="checkForUpdates()">检查更新</button>
+                    <button type="button" class="btn btn-primary" x-show="updateAvailableBanner && updateState.can_self_update && !updateBusy"
+                            :disabled="updateChecking" @click="installUpdate()">立即更新并重启</button>
+                    <a class="btn btn-ghost" x-show="updateState.release_url" :href="updateState.release_url"
+                       target="_blank" rel="noopener noreferrer" @click="openReleasePage($event)">打开发布页</a>
+                    <button type="button" class="btn btn-ghost" x-show="config.ignored_update_version || updateState.ignored"
+                            @click="clearIgnoredUpdate()">取消忽略</button>
+                </div>
+                <details class="update-notes" x-show="updateState.release_notes">
+                    <summary>发布说明</summary>
+                    <p x-text="updateState.release_notes"></p>
+                </details>
+            </article>
             <article class="card">
                 <div class="card-head">
                     <h2>外观与形态</h2>

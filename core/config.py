@@ -25,6 +25,8 @@ class PetSettings(BaseModel):
     companion_hide_taskbar: bool = True
     companion_surface: Literal["glass", "solid", "high_contrast"] = "glass"
     launch_at_login: bool = False
+    auto_check_updates: bool = True
+    ignored_update_version: str | None = Field(default=None, max_length=64)
     pet_edge_cling_enabled: bool = True
     pet_edge_cling_delay_sec: int = Field(default=35, ge=10, le=600)
     pet_chatter_enabled: bool = True
@@ -51,6 +53,16 @@ class PetSettings(BaseModel):
     ai_api_key_env: str = Field(default="DESKPET_AI_API_KEY", pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
     ai_api_key: str | None = Field(default=None, repr=False)
     ai_system_prompt: str | None = Field(default=None, max_length=1200)
+
+    @field_validator("ignored_update_version", mode="before")
+    @classmethod
+    def validate_ignored_update_version(cls, value: str | None) -> str | None:
+        if not isinstance(value, str):
+            return value
+        value = value.strip()
+        if any(not 33 <= ord(char) <= 126 for char in value):
+            raise ValueError("版本号只能包含可见 ASCII 字符")
+        return value or None
 
     @field_validator("pet_character")
     @classmethod
