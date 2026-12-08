@@ -83,6 +83,52 @@ jobs:
       - name: Build Windows onedir bundle
         run: python scripts/build_app.py
 
+      - name: Smoke test the Windows runtime with Mark of the Web
+        shell: pwsh
+        run: |
+          $bundle = "dist\DeskPet"
+          foreach ($name in @("DeskPet.exe", "DeskPet.exe.config")) {
+            if (-not (Test-Path -LiteralPath (Join-Path $bundle $name) -PathType Leaf)) {
+              throw "Missing $bundle\$name"
+            }
+          }
+
+          $temp = Join-Path $env:RUNNER_TEMP ("DeskPet-" + [guid]::NewGuid())
+          Copy-Item -LiteralPath $bundle -Destination $temp -Recurse
+          $zone = "[ZoneTransfer]`r`nZoneId=3"
+          $files = @(
+            "DeskPet.exe"
+            "DeskPet.exe.config"
+            "_internal\pythonnet\runtime\Python.Runtime.dll"
+            "_internal\clr_loader\ffi\dlls\amd64\ClrLoader.dll"
+          )
+          $webviewDlls = @(Get-ChildItem -LiteralPath (Join-Path $temp "_internal\webview\lib") -Filter "*.dll" -File -Recurse)
+          if ($webviewDlls.Count -eq 0) {
+            throw "Missing WebView DLLs in $temp"
+          }
+          foreach ($file in $files) {
+            $path = Join-Path $temp $file
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+              throw "Missing $path"
+            }
+            Set-Content -LiteralPath $path -Stream Zone.Identifier -Value $zone -Encoding ascii
+          }
+          foreach ($dll in $webviewDlls) {
+            Set-Content -LiteralPath $dll.FullName -Stream Zone.Identifier -Value $zone -Encoding ascii
+          }
+
+          $logFile = Join-Path $temp "runtime-check.log"
+          $env:DESKPET_RUNTIME_CHECK_LOG = $logFile
+          $process = Start-Process -FilePath (Join-Path $temp "DeskPet.exe") -ArgumentList "--check-runtime" -Wait -PassThru
+          Remove-Item Env:DESKPET_RUNTIME_CHECK_LOG -ErrorAction SilentlyContinue
+          if (Test-Path -LiteralPath $logFile) {
+            Get-Content -LiteralPath $logFile
+          }
+          $LASTEXITCODE = $process.ExitCode
+          if ($LASTEXITCODE -ne 0) {
+            throw "DeskPet --check-runtime failed with exit code $LASTEXITCODE"
+          }
+
       - name: Package DeskPet-Windows-x64.zip & SHA-256
         shell: pwsh
         run: |

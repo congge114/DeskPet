@@ -1,11 +1,13 @@
 from __future__ import annotations
 
-from types import SimpleNamespace
+import sys
+from types import ModuleType, SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
 import main as launcher
+from scripts import build_app
 
 
 def test_parse_args_defaults_and_flags() -> None:
@@ -23,6 +25,58 @@ def test_parse_args_defaults_and_flags() -> None:
         launcher._parse_args(["--port", "70000"])
 
 
+def test_check_runtime_parsing_and_execution(monkeypatch, capsys) -> None:
+    assert launcher._parse_args([]).check_runtime is False
+    assert launcher._parse_args(["--check-runtime"]).check_runtime is True
+    for mode in ("--desktop", "--browser", "--no-browser"):
+        with pytest.raises(SystemExit) as exc:
+            launcher._parse_args(["--check-runtime", mode])
+        assert exc.value.code == 2
+
+    webview = ModuleType("webview")
+    webview.guilib = ModuleType("webview.guilib")
+    webview.guilib.initialize = MagicMock()
+    monkeypatch.setitem(sys.modules, "webview", webview)
+    monkeypatch.setitem(sys.modules, "webview.guilib", webview.guilib)
+    monkeypatch.setattr(launcher, "is_windows", lambda: True)
+    bind_listener = MagicMock()
+    monkeypatch.setattr(launcher, "_bind_listener", bind_listener)
+
+    with pytest.raises(SystemExit) as exc:
+        launcher.main(["--check-runtime"])
+
+    assert exc.value.code == 0
+    assert capsys.readouterr().out == "OK runtime\n"
+    webview.guilib.initialize.assert_called_once_with("edgechromium")
+    bind_listener.assert_not_called()
+
+
+def test_format_windows_runtime_error() -> None:
+    error = RuntimeError("Failed to resolve Python.Runtime.Loader.Initialize")
+    message = launcher._format_windows_runtime_error(error)
+    for guidance in (
+        "DeskPet-Windows-x64.zip", "属性", "解除锁定",
+        "Get-ChildItem <解压目录> -Recurse | Unblock-File",
+        ".NET Framework 4.7.2+", "WebView2 Runtime", "网络共享盘", str(error),
+    ):
+        assert guidance in message
+
+
+def test_build_check_validates_windows_config(monkeypatch, tmp_path, capsys) -> None:
+    assert build_app.main(["--check"]) == 0
+    assert "PASS assets/DeskPet.exe.config" in capsys.readouterr().out
+
+    config = tmp_path / "DeskPet.exe.config"
+    monkeypatch.setattr(build_app, "WINDOWS_CONFIG", config)
+    assert build_app.main(["--check"]) == 1
+    config.write_text(
+        '<configuration><runtime><loadFromRemoteSources enabled="false"/></runtime></configuration>',
+        encoding="utf-8",
+    )
+    assert build_app.main(["--check"]) == 1
+    assert capsys.readouterr().out.count(f"FAIL {config.as_posix()}") == 2
+
+
 def test_bind_listener_and_server_url() -> None:
     with launcher._bind_listener("127.0.0.1", 0) as listener:
         port = listener.getsockname()[1]
@@ -31,7 +85,8 @@ def test_bind_listener_and_server_url() -> None:
     assert launcher._server_url("::", 18930) == "http://[::1]:18930"
 
 
-def test_serve_desktop_wires_controller_and_start_callback(monkeypatch) -> None:
+@pytest.mark.parametrize("startup_error", [None, RuntimeError("Failed to resolve Python.Runtime.Loader.Initialize")])
+def test_serve_desktop_wires_controller_and_start_callback(monkeypatch, startup_error) -> None:
     start_calls: list[tuple] = []
     created_windows: list[str] = []
 
@@ -57,13 +112,25 @@ def test_serve_desktop_wires_controller_and_start_callback(monkeypatch) -> None:
 
     def start(func=None, gui=None):
         start_calls.append((func, gui))
+        if startup_error is not None:
+            raise startup_error
         if callable(func):
             func()
 
     fake_webview = SimpleNamespace(create_window=create_window, start=start, screens=[], guilib=None)
+    notify = MagicMock()
+    monkeypatch.setattr(launcher, "_notify_desktop_startup_error", notify)
 
     with launcher._bind_listener("127.0.0.1", 0) as listener:
-        launcher._serve_desktop(listener, "127.0.0.1", fake_webview, open_settings=False)
+        if startup_error is None:
+            launcher._serve_desktop(listener, "127.0.0.1", fake_webview, open_settings=False)
+            notify.assert_not_called()
+        else:
+            monkeypatch.setattr(launcher, "is_windows", lambda: True)
+            with pytest.raises(RuntimeError) as exc:
+                launcher._serve_desktop(listener, "127.0.0.1", fake_webview, open_settings=False)
+            assert exc.value is startup_error
+            notify.assert_called_once_with(startup_error)
 
     assert created_windows == ["DeskPet 设置", "DeskPet"]
     assert len(start_calls) == 1

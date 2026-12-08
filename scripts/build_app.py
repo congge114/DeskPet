@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import shutil
 import subprocess
 import sys
 from base64 import b64encode
@@ -9,8 +10,10 @@ from hashlib import sha384
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urlsplit
+from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parent.parent
+WINDOWS_CONFIG = Path("assets", "DeskPet.exe.config")
 VENDOR = {
     "alpine.min.js": (
         "https://cdn.jsdelivr.net/npm/alpinejs@3.14.9/dist/cdn.min.js",
@@ -119,6 +122,18 @@ def check(root: Path = ROOT) -> bool:
         valid_spec = False
     report(valid_spec, "deskpet.spec", "expected a valid windowed EXE and macOS BUNDLE")
 
+    try:
+        config = ElementTree.parse(root / WINDOWS_CONFIG).getroot()
+        remote_sources = config.find("runtime/loadFromRemoteSources")
+        valid_config = (
+            config.tag == "configuration"
+            and remote_sources is not None
+            and remote_sources.get("enabled") == "true"
+        )
+    except (OSError, ElementTree.ParseError):
+        valid_config = False
+    report(valid_config, WINDOWS_CONFIG.as_posix(), 'expected loadFromRemoteSources with enabled="true"')
+
     for package, module in (("pywebview", "webview"), ("PyInstaller", "PyInstaller")):
         report(importlib.util.find_spec(module) is not None, package, "install requirements-dev.txt with this interpreter")
 
@@ -176,6 +191,8 @@ def main(argv: list[str] | None = None) -> int:
         "darwin": Path("dist", "DeskPet.app"),
         "win32": Path("dist", "DeskPet", "DeskPet.exe"),
     }.get(sys.platform, Path("dist", "DeskPet", "DeskPet"))
+    if sys.platform == "win32":
+        shutil.copyfile(ROOT / WINDOWS_CONFIG, (ROOT / artifact).with_name(WINDOWS_CONFIG.name))
     print(ROOT / artifact)
     return 0
 

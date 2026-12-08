@@ -38,6 +38,8 @@ python main.py --browser
 ```
 
 > **Windows 端使用提示**：若启用桌宠后发现立绘静止无过渡动画（0ms 硬切图、无 60fps 弹性过渡与眨眼回弹），请在 **Windows 设置 → 辅助功能 → 视觉效果** 中开启 **「动画效果」**（关闭该项会使 Edge WebView2 触发 `prefers-reduced-motion: reduce` 并将桌宠降级为静态模式）。
+>
+> 若 Windows Defender、SmartScreen 或下载来源标记（Mark of the Web）阻止加载 DLL，启动时可能出现 `Python.Runtime.Loader.Initialize` 错误。右键点击 `DeskPet-Windows-x64.zip` → **属性** → 勾选 **「解除锁定」** 后重新解压，或在 PowerShell 中运行 `Get-ChildItem <解压目录> -Recurse | Unblock-File`。
 
 ## 验证与打包
 

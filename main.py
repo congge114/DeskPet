@@ -7,6 +7,7 @@ import os
 import socket
 import sys
 import threading
+import traceback
 import warnings
 import webbrowser
 from time import monotonic, sleep
@@ -22,6 +23,7 @@ from core.platform import is_macos, is_windows
 
 _STARTUP_TIMEOUT = 10.0
 _SHUTDOWN_TIMEOUT = 20.0
+_WINDOWS_RUNTIME_ERRORS = ("python.runtime", "pythonnet", "clr_loader", "0x80131515", "notsupportedexception")
 
 
 def _bind_listener(host: str, port: int) -> socket.socket:
@@ -97,6 +99,57 @@ def _load_webview() -> ModuleType:
     return webview
 
 
+def _check_desktop_runtime() -> int:
+    log_path = os.environ.get("DESKPET_RUNTIME_CHECK_LOG")
+    try:
+        _load_webview()
+        if is_windows():
+            from webview.guilib import initialize
+
+            initialize("edgechromium")
+        elif is_macos():
+            import AppKit
+    except Exception:
+        details = traceback.format_exc()
+        if log_path:
+            try:
+                with open(log_path, "w", encoding="utf-8") as handle:
+                    handle.write(details)
+            except OSError:
+                pass
+        if sys.stderr is not None:
+            print(details, file=sys.stderr)
+        return 1
+
+    if log_path:
+        try:
+            with open(log_path, "w", encoding="utf-8") as handle:
+                handle.write("OK runtime\n")
+        except OSError:
+            pass
+    if sys.stdout is not None:
+        print("OK runtime")
+    return 0
+
+
+def _format_windows_runtime_error(exc: BaseException) -> str:
+    return (
+        "DeskPet 无法加载 Windows 桌面运行时。\n\n"
+        "右键点击 DeskPet-Windows-x64.zip，打开「属性」，勾选「解除锁定」后重新解压。\n"
+        "已解压时，可在 PowerShell 中运行 Get-ChildItem <解压目录> -Recurse | Unblock-File。\n"
+        "请确认已安装 .NET Framework 4.7.2+ 和 WebView2 Runtime，并避免在网络共享盘运行。\n\n"
+        f"原始错误：{exc}"
+    )
+
+
+def _notify_desktop_startup_error(exc: BaseException) -> None:
+    if is_windows() and getattr(sys, "frozen", False):
+        import ctypes
+
+        ctypes.windll.user32.MessageBoxW(None, _format_windows_runtime_error(exc), "DeskPet 启动失败", 0x10)
+        raise SystemExit(1) from exc
+
+
 def _serve_desktop(
     listener: socket.socket, host: str, webview: ModuleType, *, open_settings: bool = False,
 ) -> None:
@@ -140,7 +193,14 @@ def _serve_desktop(
 
         controller.create_windows(_server_url(host, port))
         gui = "edgechromium" if is_windows() else "cocoa" if is_macos() else None
-        webview.start(controller.on_webview_started, gui=gui)
+        try:
+            webview.start(controller.on_webview_started, gui=gui)
+        except Exception as exc:
+            if is_windows():
+                error = "".join(traceback.format_exception(exc)).casefold()
+                if any(marker in error for marker in _WINDOWS_RUNTIME_ERRORS):
+                    _notify_desktop_startup_error(exc)
+            raise
     finally:
         server.should_exit = True
         thread.join(_SHUTDOWN_TIMEOUT)
@@ -159,6 +219,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     modes.add_argument("--desktop", dest="mode", action="store_const", const="desktop", help="open native desktop pet (default)")
     modes.add_argument("--browser", dest="mode", action="store_const", const="browser", help="open in default browser")
     modes.add_argument("--no-browser", dest="mode", action="store_const", const="no-browser", help="start server only")
+    modes.add_argument("--check-runtime", action="store_true", help="check the desktop runtime and exit")
     args = parser.parse_args(argv)
     if not 0 <= args.port <= 65535:
         parser.error("--port must be between 0 and 65535")
@@ -169,6 +230,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> None:
     args = _parse_args(argv)
+    if args.check_runtime:
+        raise SystemExit(_check_desktop_runtime())
     webview = None
     if args.mode == "desktop":
         try:
