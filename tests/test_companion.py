@@ -458,3 +458,87 @@ def test_windows_pet_animation_effect_hints() -> None:
     assert "this.reducedMotionActive = reducedMotion.matches;" in companion_js
     assert ".motion-hint" in companion_css
     assert "#ff0000" not in companion_css.lower()
+
+
+def test_winforms_show_companion_does_not_deadlock_with_ui_thread_and_enables_animation(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    import threading
+
+    monkeypatch.setattr("core.desktop_shell.is_windows", lambda: True)
+    monkeypatch.setattr("core.desktop_shell.is_macos", lambda: False)
+
+    spi_calls: list[tuple[int, int]] = []
+    current_anim = [0]
+
+    def fake_spi(action, param, ptr, flags):
+        if action == 0x1042:
+            ctypes.cast(ptr, ctypes.POINTER(ctypes.c_int)).contents.value = current_anim[0]
+            spi_calls.append((action, current_anim[0]))
+            return 1
+        if action == 0x1043:
+            current_anim[0] = int(getattr(ptr, "value", ptr) or 0)
+            spi_calls.append((action, current_anim[0]))
+            return 1
+        return 0
+
+    fake_user32 = SimpleNamespace(
+        SystemParametersInfoW=fake_spi,
+        SetWindowRgn=lambda hwnd, rgn, redraw: 1,
+        GetDpiForWindow=lambda hwnd: 96,
+    )
+    fake_gdi32 = SimpleNamespace(
+        CreateRectRgn=lambda *args: 301,
+        CombineRgn=lambda *args: 1,
+        DeleteObject=lambda *args: 1,
+    )
+    fake_dwmapi = SimpleNamespace(
+        DwmSetWindowAttribute=lambda *args: 0,
+        DwmExtendFrameIntoClientArea=lambda *args: 0,
+    )
+    monkeypatch.setattr("core.desktop_shell._win32_user32", lambda: fake_user32)
+    monkeypatch.setattr("core.desktop_shell._win32_gdi32", lambda: fake_gdi32)
+    monkeypatch.setattr("core.desktop_shell._win32_dwmapi", lambda: fake_dwmapi)
+
+    shell, windows = make_shell(tmp_path)
+    companion_win = windows[1]
+    companion_win.native = SimpleNamespace(
+        Handle=9001, InvokeRequired=False, scale_factor=1.0, ShowInTaskbar=True,
+        ClientSize=SimpleNamespace(Width=476, Height=524),
+    )
+
+    ui_done = threading.Event()
+    ui_error: list[BaseException] = []
+
+    original_show = companion_win.show
+
+    def blocking_show() -> None:
+        # Simulate WinForms Control.Invoke blocking on a separate UI thread while that UI thread
+        # executes _prepare_win32_companion_on_ui -> _sync_win32_hit_region_on_ui and also checks status().
+        def ui_thread() -> None:
+            try:
+                shell._prepare_win32_companion_on_ui(companion_win.native, False)
+                assert shell.status()["companion_visible"] is True
+            except BaseException as exc:
+                ui_error.append(exc)
+            finally:
+                ui_done.set()
+
+        t = threading.Thread(target=ui_thread, daemon=True)
+        t.start()
+        assert ui_done.wait(timeout=2.0), "AB-BA deadlock detected between show_companion() and WinForms UI thread!"
+        t.join(timeout=1.0)
+        original_show()
+
+    companion_win.show = blocking_show
+    shell.on_webview_started()
+
+    assert ui_error == []
+    assert (0x1042, 0) in spi_calls
+    assert (0x1043, 1) in spi_calls
+    assert current_anim[0] == 1
+
+    # Already enabled -> should not write SPI_SETCLIENTAREAANIMATION again.
+    spi_calls.clear()
+    shell._ensure_windows_animation_effects()
+    assert spi_calls == [(0x1042, 1)]

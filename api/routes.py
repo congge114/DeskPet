@@ -415,7 +415,7 @@ async def delete_character_pack(request: Request, pack_id: str) -> dict[str, Any
 async def desktop_status(request: Request) -> dict[str, Any]:
     shell = getattr(request.app.state, "desktop_shell", None)
     if shell is not None:
-        return shell.status()
+        return await asyncio.to_thread(shell.status)
     return {
         "desktop_mode": False,
         "settings_visible": True,

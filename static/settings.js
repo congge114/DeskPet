@@ -32,7 +32,7 @@
             let onReducedMotionChange = null;
 
             return {
-                appVersion: "1.1.2",
+                appVersion: "1.1.3",
                 activeTab: "characters",
                 desktopMode: false,
                 isWindows: /win/i.test(globalThis.navigator?.platform || globalThis.navigator?.userAgent || ""),
