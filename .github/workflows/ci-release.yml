@@ -118,15 +118,25 @@ jobs:
           }
 
           $logFile = Join-Path $temp "runtime-check.log"
-          $env:DESKPET_RUNTIME_CHECK_LOG = $logFile
-          $process = Start-Process -FilePath (Join-Path $temp "DeskPet.exe") -ArgumentList "--check-runtime" -Wait -PassThru
-          Remove-Item Env:DESKPET_RUNTIME_CHECK_LOG -ErrorAction SilentlyContinue
+          $psi = [System.Diagnostics.ProcessStartInfo]::new()
+          $psi.FileName = Join-Path $temp "DeskPet.exe"
+          $psi.Arguments = "--check-runtime"
+          $psi.WorkingDirectory = $temp
+          $psi.UseShellExecute = $false
+          $psi.Environment["DESKPET_RUNTIME_CHECK_LOG"] = $logFile
+          $process = [System.Diagnostics.Process]::Start($psi)
+          if (-not $process.WaitForExit(30000)) {
+            $process.Kill($true)
+            if (Test-Path -LiteralPath $logFile) {
+              Get-Content -LiteralPath $logFile
+            }
+            throw "DeskPet --check-runtime timed out after 30s"
+          }
           if (Test-Path -LiteralPath $logFile) {
             Get-Content -LiteralPath $logFile
           }
-          $LASTEXITCODE = $process.ExitCode
-          if ($LASTEXITCODE -ne 0) {
-            throw "DeskPet --check-runtime failed with exit code $LASTEXITCODE"
+          if ($process.ExitCode -ne 0) {
+            throw "DeskPet --check-runtime failed with exit code $($process.ExitCode)"
           }
 
       - name: Package DeskPet-Windows-x64.zip & SHA-256
