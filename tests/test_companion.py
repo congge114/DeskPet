@@ -254,7 +254,7 @@ def test_pet_sprites_present_and_color_key_safe() -> None:
     expected = {
         "codex": 18,
         "claude": 18,
-        "gemini": 17,
+        "gemini": 18,
     }
     webp_files = sorted((ROOT / "static" / "pets").rglob("*.webp"))
     assert len(webp_files) == sum(expected.values())
@@ -361,43 +361,76 @@ def test_animator_click_feedback_pause_resume_and_blink_with_node() -> None:
     const art = require('./static/pet-art.js');
     const anim = require('./static/pet-animator.js');
     const noop = () => {};
+    const drawCalls = [];
     const ctx = {
         setTransform: noop, clearRect: noop, save: noop, restore: noop,
-        translate: noop, rotate: noop, scale: noop, drawImage: noop,
+        translate: noop, rotate: noop, scale: noop,
+        drawImage: (...args) => drawCalls.push(args),
         beginPath: noop, ellipse: noop, fill: noop, stroke: noop,
         createRadialGradient: () => ({ addColorStop: noop }),
         createLinearGradient: () => ({ addColorStop: noop }),
         fillRect: noop, fillText: noop, moveTo: noop, lineTo: noop,
     };
-    const doc = { createElement: () => ({ width: 0, height: 0, getContext: () => ctx }) };
+    const offscreen = () => ({ width: 0, height: 0, getContext: () => ({ ...ctx, drawImage: noop }) });
+    const doc = { createElement: offscreen };
     const canvas = { clientWidth: 176, clientHeight: 198, width: 0, height: 0, ownerDocument: doc, getContext: () => ctx };
+    global.Image = class FakeImage {
+        set src(url) {
+            this.url = url;
+            this.naturalWidth = this.naturalHeight = 384;
+            queueMicrotask(() => this.onload?.());
+        }
+    };
     global.requestAnimationFrame = () => 1;
     global.cancelAnimationFrame = noop;
-    const instance = new anim.PetCanvasAnimator(canvas, { active: true, characterId: 'gemini', mood: 'idle', reducedMotion: false });
-    instance.commitState({ characterId: 'gemini', pose: 'idle', motion: 'bob' }, { naturalWidth: 384, naturalHeight: 384 }, false);
-    instance.triggerClickFeedback();
-    const afterClick = instance.getDiagnostics();
-    instance.pause();
-    const afterPause = instance.getDiagnostics();
-    instance.resume();
-    const afterResume = instance.getDiagnostics();
-    instance.setReducedMotion(true);
-    const afterReduced = instance.getDiagnostics();
-    console.log(JSON.stringify({
-        blinkMin: anim.BLINK_MIN_SECONDS,
-        blinkMax: anim.BLINK_MAX_SECONDS,
-        clickSec: anim.CLICK_FEEDBACK_SECONDS,
-        reboundSec: anim.DROP_REBOUND_SECONDS,
-        afterClick, afterPause, afterResume, afterReduced,
-    }));
+    (async () => {
+        const instance = new anim.PetCanvasAnimator(canvas, { active: true, characterId: 'gemini', mood: 'idle', reducedMotion: false });
+        await Promise.all(['codex', 'gemini', 'claude'].map(anim.preloadCharacter));
+        instance.setState({ characterId: 'gemini', pose: 'idle' });
+        instance.triggerClickFeedback();
+        const afterClick = instance.getDiagnostics();
+        instance.clickFeedback = null;
+        instance.transition = null;
+        instance.time = instance.blinkAt + 0.02;
+        drawCalls.length = 0;
+        instance.draw();
+        const midBlinkDraws = drawCalls.filter((args) => args.length === 9);
+        const midBlinkUsedMix = midBlinkDraws.length === 1 && midBlinkDraws[0][0] === instance.blendCanvas;
+        instance.time = instance.blinkAt + 0.10;
+        drawCalls.length = 0;
+        instance.draw();
+        const peakBlinkDraws = drawCalls.filter((args) => args.length === 9);
+        const peakBlinkUsedBlinkWebp = peakBlinkDraws.length === 1 && peakBlinkDraws[0][0].url?.endsWith('/gemini/blink.webp');
+        instance.pause();
+        const afterPause = instance.getDiagnostics();
+        instance.resume();
+        const afterResume = instance.getDiagnostics();
+        instance.setReducedMotion(true);
+        const afterReduced = instance.getDiagnostics();
+        console.log(JSON.stringify({
+            blinkMin: anim.BLINK_MIN_SECONDS,
+            blinkMax: anim.BLINK_MAX_SECONDS,
+            clickSec: anim.CLICK_FEEDBACK_SECONDS,
+            reboundSec: anim.DROP_REBOUND_SECONDS,
+            geminiHasBlink: art.PET_CHARACTERS.gemini.hasBlink,
+            geminiMouth: art.PET_CHARACTERS.gemini.mouth,
+            midBlinkUsedMix, peakBlinkUsedBlinkWebp,
+            afterClick, afterPause, afterResume, afterReduced,
+        }));
+    })();
     """
     proc = subprocess.run([node, "-e", script], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", check=True)
     res = json.loads(proc.stdout)
     assert res["blinkMin"] == 4.0 and res["blinkMax"] == 8.0
     assert res["clickSec"] == 0.26 and res["reboundSec"] == 0.21
+    assert res["geminiHasBlink"] is True
+    assert res["geminiMouth"] == {"x": 45.8, "y": 51.0}
+    assert res["midBlinkUsedMix"] is True
+    assert res["peakBlinkUsedBlinkWebp"] is True
     assert res["afterClick"]["clickFeedbackActive"] is True
-    assert res["afterClick"]["blinkPose"] == "pat"
+    assert res["afterClick"]["blinkPose"] == "blink"
     assert res["afterClick"]["clickPose"] == "full"
+    assert res["afterClick"]["nextBlinkInSec"] is not None
     assert res["afterPause"]["active"] is False and res["afterPause"]["clickFeedbackActive"] is False
     assert res["afterResume"]["active"] is True
     assert res["afterReduced"]["reducedMotion"] is True and res["afterReduced"]["frameRunning"] is False

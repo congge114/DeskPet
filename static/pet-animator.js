@@ -625,7 +625,8 @@
             return {
                 active: Boolean(this.active), reducedMotion: Boolean(this.reducedMotion), pose, characterId,
                 blinkPose: character?.blinkPose ?? null, clickPose: character?.clickPose ?? null,
-                nextBlinkInSec: Number.isFinite(this.blinkAt) ? Math.max(0, this.blinkAt - this.time) : null,
+                nextBlinkInSec: character?.hasBlink && character?.blinkPose && Number.isFinite(this.blinkAt)
+                    ? Math.max(0, this.blinkAt - this.time) : null,
                 clickFeedbackActive: Boolean(this.clickFeedback), dropReboundActive: Boolean(this.dropRebound),
                 frameRunning: this.frame != null,
             };
@@ -691,12 +692,14 @@
                     else if (next.pose === "chat") this.spawnSparks(["#EDD8FF", "#FFF0A3"], 4);
                     else this.spawnSparks([art.PET_CHARACTERS[next.characterId].accent], 3);
                 }
+            }
+            this.state = next;
+            this.image = image;
+            if (changed && !sameEdgePeek) {
                 this.poseTime = 0;
                 this.scheduleNextBlink();
                 this.resetDrool();
             }
-            this.state = next;
-            this.image = image;
             this.invalidate();
         }
 
@@ -983,14 +986,20 @@
         }
 
         scheduleNextBlink() {
+            const character = art.PET_CHARACTERS[this.state?.characterId];
+            if (!character?.hasBlink || !character?.blinkPose) {
+                this.blinkAt = Infinity;
+                this.blinkDouble = false;
+                return;
+            }
             this.blinkAt = this.time + BLINK_MIN_SECONDS + Math.random() * (BLINK_MAX_SECONDS - BLINK_MIN_SECONDS);
             this.blinkDouble = Math.random() < 0.16;
         }
 
         blinkAlpha() {
             const character = art.PET_CHARACTERS[this.state?.characterId];
+            if (!character?.hasBlink || !character?.blinkPose) return 0;
             if (this.paused || this.reducedMotion || this.transition || this.clickFeedback || this.dropRebound
-                || !character?.blinkPose
                 || !["idle", "edge_bottom", "edge_bottom_peek", "edge_top", "edge_top_peek"].includes(this.state?.pose)
                 || this.time < this.blinkAt) return 0;
             let phase = this.time - this.blinkAt;
@@ -1000,9 +1009,8 @@
                 if (!this.blinkDouble || this.time - this.blinkAt >= repeatAt + BLINK_DURATION_SECONDS) this.scheduleNextBlink();
                 return 0;
             }
-            const peak = character.hasBlink ? 1 : .85;
-            if (phase < .04) return peak * smooth(phase / .04);
-            return phase < .15 ? peak : peak * (1 - smooth((phase - .15) / .05));
+            if (phase < .04) return smooth(phase / .04);
+            return phase < .15 ? 1 : 1 - smooth((phase - .15) / .05);
         }
 
         draw() {
@@ -1115,13 +1123,14 @@
                     sprite = this.mixSprites(sprite, feedbackImage, Math.sin(Math.PI * smooth(feedback.elapsed / feedback.duration)));
                 }
             }
-            drawDeformedSprite(ctx, sprite, params);
             const blink = this.blinkAlpha();
-            const blinkImage = blink && character.blinkPose && spriteFor(characterId, character.blinkPose).image;
-            if (blinkImage) {
-                ctx.globalAlpha = blink;
-                drawDeformedSprite(ctx, blinkImage, params);
+            if (blink > 0 && character.hasBlink && character.blinkPose) {
+                const blinkImage = spriteFor(characterId, character.blinkPose).image;
+                if (blinkImage && sprite !== blinkImage) {
+                    sprite = this.mixSprites(sprite, blinkImage, blink);
+                }
             }
+            drawDeformedSprite(ctx, sprite, params);
             ctx.restore();
 
             const layout = spriteLayout(params);
