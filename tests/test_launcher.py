@@ -77,6 +77,40 @@ def test_build_check_validates_windows_config(monkeypatch, tmp_path, capsys) -> 
     assert capsys.readouterr().out.count(f"FAIL {config.as_posix()}") == 2
 
 
+def test_build_checksums_generate_verify_and_detect_stale(tmp_path, monkeypatch, capsys) -> None:
+    dist_dir = tmp_path / "dist"
+    dist_dir.mkdir()
+    mac_zip = dist_dir / "DeskPet-macOS-arm64.zip"
+    win_zip = dist_dir / "DeskPet-Windows-x64.zip"
+    mac_zip.write_bytes(b"mac-v1")
+    win_zip.write_bytes(b"win-v1")
+
+    monkeypatch.setattr(build_app, "ROOT", tmp_path)
+    assert build_app.main(["--checksums"]) == 0
+    assert build_app.main(["--verify-checksums"]) == 0
+
+    # Stale .zip.sha256 after zip changes must fail verification
+    mac_zip.write_bytes(b"mac-v2-updated")
+    assert build_app.main(["--verify-checksums"]) == 1
+    assert "FAIL DeskPet-macOS-arm64.zip.sha256" in capsys.readouterr().out
+
+    # Regenerate from final bytes passes again
+    assert build_app.main(["--checksums"]) == 0
+    assert build_app.main(["--verify-checksums"]) == 0
+
+    # SHA256SUMS.txt referencing a missing archive must fail
+    sums = dist_dir / "SHA256SUMS.txt"
+    sums.write_text(sums.read_text(encoding="ascii") + f"{'0' * 64}  Missing.zip\n", encoding="ascii")
+    assert build_app.main(["--verify-checksums"]) == 1
+    assert "FAIL SHA256SUMS.txt targets" in capsys.readouterr().out
+
+    # Orphan .zip.sha256 must fail verify and get cleaned by --checksums
+    (dist_dir / "Old.zip.sha256").write_text(f"{'0' * 64}  Old.zip\n", encoding="ascii")
+    assert build_app.main(["--verify-checksums"]) == 1
+    assert build_app.main(["--checksums"]) == 0
+    assert not (dist_dir / "Old.zip.sha256").exists()
+
+
 def test_bind_listener_and_server_url() -> None:
     with launcher._bind_listener("127.0.0.1", 0) as listener:
         port = listener.getsockname()[1]

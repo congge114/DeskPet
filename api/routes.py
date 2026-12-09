@@ -165,7 +165,12 @@ async def update_config(request: Request, response: Response, patch: dict[str, A
                 await asyncio.to_thread(services.autostart.set_enabled, validated.launch_at_login)
             except AutoStartError as exc:
                 raise HTTPException(400, str(exc)) from None
-        settings = await asyncio.to_thread(services.config.save, validated)
+        try:
+            settings = await asyncio.to_thread(services.config.update, patch)
+        except ValidationError as exc:
+            raise HTTPException(
+                422, exc.errors(include_url=False, include_input=False, include_context=False),
+            ) from None
         public = await asyncio.to_thread(_config_payload, services, settings)
         await services.event_bus.publish("config.updated", public)
         await services.pomodoro.on_config_updated()

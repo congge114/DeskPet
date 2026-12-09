@@ -32,7 +32,7 @@
             let onReducedMotionChange = null;
 
             return {
-                appVersion: "1.2.1",
+                appVersion: "1.2.2",
                 activeTab: "characters",
                 desktopMode: false,
                 isWindows: /win/i.test(globalThis.navigator?.platform || globalThis.navigator?.userAgent || ""),
@@ -49,7 +49,7 @@
                 aiTestResult: "",
                 packBusy: false,
                 updateState: {
-                    current_version: "1.2.1",
+                    current_version: "1.2.2",
                     state: "idle",
                     update_available: false,
                     can_self_update: false,

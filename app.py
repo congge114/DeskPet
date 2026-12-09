@@ -5,14 +5,15 @@ from contextlib import asynccontextmanager
 import mimetypes
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from api.routes import AppServices, router as api_router
 from api.ws import router as ws_router
+from core.config import ConfigIOError
 from core.paths import get_data_dir, get_static_dir
-from core.version import APP_NAME
+from core.version import APP_NAME, APP_VERSION
 
 # Windows registries may omit .webp or corrupt .js/.css MIME mappings for StaticFiles.
 mimetypes.add_type("image/webp", ".webp")
@@ -31,8 +32,16 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
         finally:
             await services.close()
 
-    app = FastAPI(title=APP_NAME, lifespan=lifespan)
+    app = FastAPI(title=APP_NAME, version=APP_VERSION, lifespan=lifespan)
     app.state.services = services
+
+    @app.exception_handler(ConfigIOError)
+    async def config_io_error_handler(_: Request, exc: ConfigIOError) -> JSONResponse:
+        return JSONResponse(
+            status_code=503,
+            content={"detail": str(exc), "config_path": str(exc.path)},
+            headers={"Cache-Control": "no-store"},
+        )
     app.include_router(api_router)
     app.include_router(ws_router)
 

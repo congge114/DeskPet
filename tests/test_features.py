@@ -102,6 +102,133 @@ def test_reminders_ack_snooze_trigger_and_focus_mute(client: TestClient) -> None
     assert suppressed is None
 
 
+def test_reminders_multi_instance_ack_and_corrupt_wellness_recovery(tmp_path: Path) -> None:
+    from datetime import date
+    import os
+    import sys
+
+    from core.config import ConfigIOError, ConfigManager
+    from core.events import EventBus
+    from core.reminders import ReminderManager
+
+    # 1. Two independent instances sharing one data_dir sequentially ack water -> 1 -> 2
+    shared = tmp_path / "shared"
+    with TestClient(create_app(data_dir=shared)) as client_a, TestClient(create_app(data_dir=shared)) as client_b:
+        r1 = client_a.post("/api/reminders/ack", json={"kind": "water"})
+        assert r1.status_code == 200 and r1.json()["water_cups_today"] == 1
+        r2 = client_b.post("/api/reminders/ack", json={"kind": "water"})
+        assert r2.status_code == 200 and r2.json()["water_cups_today"] == 2
+        assert client_a.get("/api/reminders/status").json()["water_cups_today"] == 2
+        assert client_b.get("/api/reminders/status").json()["water_cups_today"] == 2
+    disk = json.loads((shared / "wellness.json").read_text(encoding="utf-8"))
+    assert disk["water_cups_today"] == 2
+
+    # 2. Two real subprocesses with DIFFERENT TMPDIRs concurrently acking 1 cup each across 30 rounds -> 30/30 reach 2 cups
+    proc_dir = tmp_path / "proc_shared"
+    proc_dir.mkdir()
+    link_dir = tmp_path / "proc_linked"
+    link_dir.symlink_to(proc_dir)
+    tmp_a = tmp_path / "rem_tmp_a"
+    tmp_b = tmp_path / "rem_tmp_b"
+    tmp_a.mkdir()
+    tmp_b.mkdir()
+    env_a = os.environ | {"TMPDIR": str(tmp_a), "TEMP": str(tmp_a), "TMP": str(tmp_a)}
+    env_b = os.environ | {"TMPDIR": str(tmp_b), "TEMP": str(tmp_b), "TMP": str(tmp_b)}
+
+    worker = (
+        "import asyncio, sys, time\n"
+        "from pathlib import Path\n"
+        "from core.config import ConfigManager\n"
+        "from core.events import EventBus\n"
+        "from core.reminders import ReminderManager\n"
+        "d = Path(sys.argv[1])\n"
+        "go_at = float(sys.argv[2])\n"
+        "mgr = ReminderManager(d, ConfigManager(d / 'settings.json'), EventBus())\n"
+        "delay = go_at - time.time()\n"
+        "if delay > 0:\n"
+        "    time.sleep(delay)\n"
+        "asyncio.run(mgr.ack('water'))\n"
+    )
+    today = date.today().isoformat()
+    wellness_path = proc_dir / "wellness.json"
+    rounds_ok = 0
+    for _ in range(30):
+        wellness_path.write_text(
+            json.dumps({
+                "date": today,
+                "water_cups_today": 0,
+                "eye_breaks_today": 0,
+                "stretch_breaks_today": 0,
+                "last_water_at": None,
+            }),
+            encoding="utf-8",
+        )
+        go_at = str(time.time() + 0.04)
+        p1 = subprocess.Popen([sys.executable, "-c", worker, str(proc_dir), go_at], cwd=ROOT, env=env_a)
+        p2 = subprocess.Popen([sys.executable, "-c", worker, str(link_dir), go_at], cwd=ROOT, env=env_b)
+        assert p1.wait(timeout=15) == 0 and p2.wait(timeout=15) == 0
+        if json.loads(wellness_path.read_text(encoding="utf-8"))["water_cups_today"] == 2:
+            rounds_ok += 1
+    assert rounds_ok == 30
+
+    # Verify independent lock files & lock contention preserves existing wellness.json
+    cfg_mgr = ConfigManager(proc_dir / "settings.json")
+    rem_mgr = ReminderManager(link_dir, cfg_mgr, EventBus(), lock_timeout_sec=0.08)
+    assert rem_mgr._lock_path == wellness_path.resolve().with_name(".wellness.json.lock")
+    assert rem_mgr._lock_path != cfg_mgr._lock_path
+    before_wellness = wellness_path.read_bytes()
+    holder_script = (
+        "import sys, time\n"
+        "from pathlib import Path\n"
+        "from core.config import lock_path_for, process_file_lock\n"
+        "with process_file_lock(lock_path_for(Path(sys.argv[1]))):\n"
+        "    print('LOCKED', flush=True)\n"
+        "    time.sleep(2.0)\n"
+    )
+    holder = subprocess.Popen(
+        [sys.executable, "-c", holder_script, str(wellness_path)],
+        cwd=ROOT, env=env_a, stdout=subprocess.PIPE, text=True,
+    )
+    try:
+        assert holder.stdout is not None and holder.stdout.readline().strip() == "LOCKED"
+        with pytest.raises(ConfigIOError) as exc_info:
+            asyncio.run(rem_mgr.ack("water"))
+        assert str(rem_mgr._lock_path) in str(exc_info.value)
+        assert wellness_path.read_bytes() == before_wellness
+    finally:
+        holder.terminate()
+        holder.wait(timeout=5)
+
+    # 3. Corrupt water_cups_today values (null, string, negative, bool) and normal 0
+    for bad_value in (None, "abc", -5, True, 0):
+        case_dir = tmp_path / f"case_{type(bad_value).__name__}_{bad_value}"
+        case_dir.mkdir()
+        (case_dir / "wellness.json").write_text(
+            json.dumps({
+                "date": today,
+                "water_cups_today": bad_value,
+                "eye_breaks_today": 4,
+                "stretch_breaks_today": 2,
+                "last_water_at": None,
+            }),
+            encoding="utf-8",
+        )
+        with TestClient(create_app(data_dir=case_dir)) as c:
+            st = c.get("/api/reminders/status")
+            assert st.status_code == 200
+            body = st.json()
+            assert body["water_cups_today"] == 0
+            assert body["eye_breaks_today"] == 4
+            assert body["stretch_breaks_today"] == 2
+
+            acked = c.post("/api/reminders/ack", json={"kind": "water"})
+            assert acked.status_code == 200
+            ack_body = acked.json()
+            assert ack_body["water_cups_today"] == 1
+            assert ack_body["eye_breaks_today"] == 4
+            assert ack_body["stretch_breaks_today"] == 2
+
+
 def test_ai_chat_offline_and_key_redaction(client: TestClient) -> None:
     sent = client.post("/api/chat/send", json={"character_id": "codex", "message": "你好，今天写代码有点累"})
     assert sent.status_code == 200

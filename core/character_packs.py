@@ -82,7 +82,10 @@ def _normalize_lines(raw_lines: Any, name: str) -> dict[str, list[str]]:
 class CharacterPackManager:
     def __init__(self, data_dir: Path) -> None:
         self.root = data_dir / "characters"
-        self.root.mkdir(parents=True, exist_ok=True)
+        try:
+            self.root.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
 
     def _pack_dir(self, pack_id: str) -> Path:
         validated = _validate_pack_id(pack_id)

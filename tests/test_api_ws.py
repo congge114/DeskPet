@@ -162,3 +162,175 @@ def test_corrupt_settings_json_recovers_with_backup_and_qa_guards(tmp_path: Path
     # SIGINT (KeyboardInterrupt) in --no-browser mode exits cleanly without raising
     monkeypatch.setattr(launcher.asyncio, "run", lambda coro: (coro.close(), (_ for _ in ()).throw(KeyboardInterrupt()))[1])
     launcher.main(["--no-browser", "--port", "0"])
+
+
+def test_multi_instance_concurrent_config_updates_no_lost_writes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+    import os
+    import subprocess
+    import sys
+    import time
+
+    from core.config import ConfigIOError, ConfigManager, lock_path_for, process_file_lock
+
+    root = Path(__file__).resolve().parent.parent
+    data_dir = tmp_path / "shared_data"
+    data_dir.mkdir()
+    settings_path = data_dir / "settings.json"
+    link_dir = tmp_path / "linked_data"
+    link_dir.symlink_to(data_dir)
+    linked_settings = link_dir / "settings.json"
+
+    tmp_a = tmp_path / "tmp_a"
+    tmp_b = tmp_path / "tmp_b"
+    tmp_a.mkdir()
+    tmp_b.mkdir()
+    monkeypatch.setenv("TMPDIR", str(tmp_a))
+    lock_a = lock_path_for(settings_path)
+    monkeypatch.setenv("TMPDIR", str(tmp_b))
+    lock_b = lock_path_for(linked_settings)
+    assert lock_a == lock_b == settings_path.resolve().with_name(".settings.json.lock")
+    assert str(tmp_a) not in str(lock_a) and str(tmp_b) not in str(lock_b)
+
+    env_a = os.environ | {"TMPDIR": str(tmp_a), "TEMP": str(tmp_a), "TMP": str(tmp_a)}
+    env_b = os.environ | {"TMPDIR": str(tmp_b), "TEMP": str(tmp_b), "TMP": str(tmp_b)}
+
+    worker = (
+        "import sys, time\n"
+        "from pathlib import Path\n"
+        "from core.config import ConfigManager\n"
+        "cfg = ConfigManager(Path(sys.argv[1]))\n"
+        "key, val, go_at = sys.argv[2], sys.argv[3], float(sys.argv[4])\n"
+        "delay = go_at - time.time()\n"
+        "if delay > 0:\n"
+        "    time.sleep(delay)\n"
+        "cfg.update({key: val})\n"
+    )
+
+    preserved = 0
+    for idx in range(30):
+        theme = "dark" if idx % 2 == 0 else "light"
+        size = "lg" if idx % 2 == 0 else "sm"
+        baseline_theme = "light" if theme == "dark" else "dark"
+        baseline_size = "sm" if size == "lg" else "lg"
+        settings_path.write_text(json.dumps({"theme": baseline_theme, "pet_size": baseline_size}), encoding="utf-8")
+
+        go_at = str(time.time() + 0.04)
+        p1 = subprocess.Popen(
+            [sys.executable, "-c", worker, str(settings_path), "theme", theme, go_at],
+            cwd=root, env=env_a,
+        )
+        p2 = subprocess.Popen(
+            [sys.executable, "-c", worker, str(linked_settings), "pet_size", size, go_at],
+            cwd=root, env=env_b,
+        )
+        assert p1.wait(timeout=15) == 0
+        assert p2.wait(timeout=15) == 0
+
+        data = json.loads(settings_path.read_text(encoding="utf-8"))
+        if data["theme"] == theme and data["pet_size"] == size:
+            preserved += 1
+    assert preserved == 30
+
+    # Lock timeout must refuse to write and preserve existing bytes on disk
+    before_bytes = settings_path.read_bytes()
+    holder_script = (
+        "import sys, time\n"
+        "from pathlib import Path\n"
+        "from core.config import lock_path_for, process_file_lock\n"
+        "with process_file_lock(lock_path_for(Path(sys.argv[1]))):\n"
+        "    print('LOCKED', flush=True)\n"
+        "    time.sleep(2.0)\n"
+    )
+    holder = subprocess.Popen(
+        [sys.executable, "-c", holder_script, str(settings_path)],
+        cwd=root, env=env_a, stdout=subprocess.PIPE, text=True,
+    )
+    try:
+        assert holder.stdout is not None and holder.stdout.readline().strip() == "LOCKED"
+        contended = ConfigManager(linked_settings, lock_timeout_sec=0.08)
+        with pytest.raises(ConfigIOError) as exc_info:
+            contended.update({"theme": "system"})
+        assert str(lock_a) in str(exc_info.value)
+        assert settings_path.read_bytes() == before_bytes
+    finally:
+        holder.terminate()
+        holder.wait(timeout=5)
+
+    # Also verify two FastAPI instances sharing the same data_dir preserve both PUT /api/config fields
+    from concurrent.futures import ThreadPoolExecutor
+
+    with TestClient(create_app(data_dir=data_dir)) as client_a, TestClient(create_app(data_dir=data_dir)) as client_b:
+        assert client_a.put("/api/config", json={"theme": "light", "pet_size": "sm"}).status_code == 200
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f1 = pool.submit(client_a.put, "/api/config", json={"theme": "dark"})
+            f2 = pool.submit(client_b.put, "/api/config", json={"pet_size": "lg"})
+            assert f1.result().status_code == 200
+            assert f2.result().status_code == 200
+        final = client_a.get("/api/config").json()
+        assert final["theme"] == "dark" and final["pet_size"] == "lg"
+
+
+def test_settings_directory_cold_start_and_unwritable_dir_recovery(tmp_path: Path) -> None:
+    import os
+
+    # 1. settings.json is a directory on cold start -> backed up, no IsADirectoryError, recoverable
+    dir_case = tmp_path / "dir_case"
+    dir_case.mkdir()
+    bad_dir = dir_case / "settings.json"
+    bad_dir.mkdir()
+    (bad_dir / "keep.txt").write_text("user-data", encoding="utf-8")
+
+    with TestClient(create_app(data_dir=dir_case)) as test_client:
+        cfg = test_client.get("/api/config")
+        assert cfg.status_code == 200
+        assert cfg.json()["theme"] == "light"
+        saved = test_client.put("/api/config", json={"theme": "dark"})
+        assert saved.status_code == 200 and saved.json()["theme"] == "dark"
+
+    dir_backups = list(dir_case.glob("settings.json.dir-backup.*"))
+    assert len(dir_backups) == 1 and dir_backups[0].is_dir()
+    assert (dir_backups[0] / "keep.txt").read_text(encoding="utf-8") == "user-data"
+
+    if os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0):
+        return
+
+    # 2. Unwritable config directory -> HTTP 503 with path & guidance, original bytes intact, retry succeeds after chmod
+    ro_case = tmp_path / "ro_case"
+    ro_case.mkdir()
+    with TestClient(create_app(data_dir=ro_case)) as test_client:
+        assert test_client.put("/api/config", json={"theme": "dark"}).status_code == 200
+        original_bytes = (ro_case / "settings.json").read_bytes()
+        os.chmod(ro_case, 0o555)
+        try:
+            assert test_client.get("/api/config").status_code == 200
+            failed = test_client.put("/api/config", json={"theme": "light"})
+            assert failed.status_code == 503
+            body = failed.json()
+            assert str(ro_case / "settings.json") in body["detail"]
+            assert body["config_path"] == str(ro_case / "settings.json")
+            assert (ro_case / "settings.json").read_bytes() == original_bytes
+        finally:
+            os.chmod(ro_case, 0o755)
+        retried = test_client.put("/api/config", json={"theme": "light"})
+        assert retried.status_code == 200 and retried.json()["theme"] == "light"
+
+    # 3. Unmovable directory at settings.json (read-only parent) -> cold start survives, /api/config returns actionable 503
+    ro_dir_case = tmp_path / "ro_dir_case"
+    ro_dir_case.mkdir()
+    stuck_dir = ro_dir_case / "settings.json"
+    stuck_dir.mkdir()
+    (stuck_dir / "keep.txt").write_text("keep", encoding="utf-8")
+    os.chmod(ro_dir_case, 0o555)
+    try:
+        with TestClient(create_app(data_dir=ro_dir_case)) as test_client:
+            assert test_client.get("/api/health").status_code == 200
+            res_get = test_client.get("/api/config")
+            assert res_get.status_code == 503
+            assert str(stuck_dir) in res_get.json()["detail"]
+            res_put = test_client.put("/api/config", json={"theme": "dark"})
+            assert res_put.status_code == 503
+            assert str(stuck_dir) in res_put.json()["detail"]
+        assert stuck_dir.is_dir() and (stuck_dir / "keep.txt").read_text(encoding="utf-8") == "keep"
+    finally:
+        os.chmod(ro_dir_case, 0o755)

@@ -9,7 +9,7 @@ from tempfile import NamedTemporaryFile
 import time
 from typing import Any, Callable, Literal
 
-from core.config import ConfigManager, PetSettings
+from core.config import ConfigIOError, ConfigManager, PetSettings, lock_path_for, process_file_lock
 from core.events import EventBus
 
 ReminderKind = Literal["water", "eye", "stretch"]
@@ -59,17 +59,29 @@ class ReminderManager:
         event_bus: EventBus,
         *,
         is_focusing: Callable[[], bool] | None = None,
+        lock_timeout_sec: float = 15.0,
     ) -> None:
         self._path = data_dir / "wellness.json"
         self._config = config
         self._bus = event_bus
         self._is_focusing = is_focusing or (lambda: False)
+        self.lock_timeout_sec = lock_timeout_sec
         self._lock = asyncio.Lock()
         self._task: asyncio.Task[None] | None = None
         self._stats = self._load_stats()
         self._next_due: dict[ReminderKind, float | None] = {kind: None for kind in REMINDER_KINDS}
         self._active_reminder: dict[str, Any] | None = None
-        self._sync_schedule(self._config.load(), reset_missing=True)
+        self._sync_schedule(self._safe_load_config(), reset_missing=True)
+
+    @property
+    def _lock_path(self) -> Path:
+        return lock_path_for(self._path)
+
+    def _safe_load_config(self) -> PetSettings:
+        try:
+            return self._config.load()
+        except ConfigIOError:
+            return PetSettings()
 
     def _default_stats(self) -> dict[str, Any]:
         return {
@@ -80,35 +92,78 @@ class ReminderManager:
             "last_water_at": None,
         }
 
+    @staticmethod
+    def _valid_non_negative_int(value: Any) -> int | None:
+        if type(value) is int and value >= 0:
+            return value
+        return None
+
+    def _sanitize_stats(self, raw: Any) -> dict[str, Any]:
+        defaults = self._default_stats()
+        if not isinstance(raw, dict) or raw.get("date") != defaults["date"]:
+            return defaults
+        sanitized = dict(defaults)
+        for key in ("water_cups_today", "eye_breaks_today", "stretch_breaks_today"):
+            valid = self._valid_non_negative_int(raw.get(key))
+            sanitized[key] = valid if valid is not None else 0
+        last_water = raw.get("last_water_at")
+        sanitized["last_water_at"] = last_water if isinstance(last_water, str) and last_water.strip() else None
+        return sanitized
+
     def _load_stats(self) -> dict[str, Any]:
         try:
             raw = json.loads(self._path.read_text(encoding="utf-8"))
-            if isinstance(raw, dict) and raw.get("date") == _today_str():
-                return self._default_stats() | raw
         except (OSError, ValueError):
-            pass
-        return self._default_stats()
+            return self._default_stats()
+        return self._sanitize_stats(raw)
 
     def _ensure_today(self) -> None:
-        today = _today_str()
-        if self._stats.get("date") != today:
-            self._stats = self._default_stats()
-            self._save_stats()
+        self._stats = self._load_stats()
 
-    def _save_stats(self) -> None:
+    def _save_stats(self, stats: dict[str, Any]) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         tmp_path: Path | None = None
         try:
             with NamedTemporaryFile(mode="w", encoding="utf-8", dir=self._path.parent, delete=False) as tmp:
                 tmp_path = Path(tmp.name)
-                json.dump(self._stats, tmp, ensure_ascii=False, indent=2)
+                json.dump(stats, tmp, ensure_ascii=False, indent=2)
                 tmp.write("\n")
                 tmp.flush()
                 os.fsync(tmp.fileno())
             os.replace(tmp_path, self._path)
+            tmp_path = None
         finally:
             if tmp_path is not None:
-                tmp_path.unlink(missing_ok=True)
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+    def _increment_stat_locked(self, kind: ReminderKind) -> dict[str, Any]:
+        try:
+            with process_file_lock(self._lock_path, timeout_sec=self.lock_timeout_sec):
+                stats = self._load_stats()
+                if kind == "water":
+                    stats["water_cups_today"] = stats["water_cups_today"] + 1
+                    stats["last_water_at"] = _iso_now()
+                elif kind == "eye":
+                    stats["eye_breaks_today"] = stats["eye_breaks_today"] + 1
+                elif kind == "stretch":
+                    stats["stretch_breaks_today"] = stats["stretch_breaks_today"] + 1
+                self._save_stats(stats)
+                return stats
+        except TimeoutError:
+            raise ConfigIOError(
+                f"无法获取健康统计锁 {self._lock_path}（等待超时，可能正被另一实例占用）。"
+                f"已终止本次写入，原有统计 {self._path} 保持不变，请稍后重试。",
+                self._path,
+            ) from None
+        except OSError as exc:
+            raise ConfigIOError(
+                f"无法写入健康统计文件 {self._path} 或锁文件 {self._lock_path}（{exc.strerror or exc.__class__.__name__}）。"
+                f"请检查目录 {self._path.parent} 的写入权限后重试，原有统计保持不变，无需重装。",
+                self._path,
+            ) from None
 
     @staticmethod
     def _rule_config(settings: PetSettings, kind: ReminderKind) -> tuple[bool, int]:
@@ -155,7 +210,7 @@ class ReminderManager:
 
     def status(self, now: float | None = None) -> dict[str, Any]:
         self._ensure_today()
-        settings = self._config.load()
+        settings = self._safe_load_config()
         current = time.monotonic() if now is None else now
         schedules: dict[str, Any] = {}
         for kind in REMINDER_KINDS:
@@ -176,7 +231,7 @@ class ReminderManager:
     async def check_due(self, now: float | None = None) -> dict[str, Any] | None:
         async with self._lock:
             self._ensure_today()
-            settings = self._config.load()
+            settings = self._safe_load_config()
             current = time.monotonic() if now is None else now
             if settings.reminder_mute_during_focus and self._is_focusing():
                 return None
@@ -203,21 +258,13 @@ class ReminderManager:
     async def trigger_now(self, kind: ReminderKind = "water") -> dict[str, Any]:
         async with self._lock:
             self._ensure_today()
-            settings = self._config.load()
+            settings = self._safe_load_config()
             return await self._emit_trigger(kind, settings.pet_character)
 
     async def ack(self, kind: ReminderKind = "water") -> dict[str, Any]:
         async with self._lock:
-            self._ensure_today()
-            if kind == "water":
-                self._stats["water_cups_today"] = int(self._stats.get("water_cups_today", 0)) + 1
-                self._stats["last_water_at"] = _iso_now()
-            elif kind == "eye":
-                self._stats["eye_breaks_today"] = int(self._stats.get("eye_breaks_today", 0)) + 1
-            elif kind == "stretch":
-                self._stats["stretch_breaks_today"] = int(self._stats.get("stretch_breaks_today", 0)) + 1
-            self._save_stats()
-            settings = self._config.load()
+            self._stats = await asyncio.to_thread(self._increment_stat_locked, kind)
+            settings = self._safe_load_config()
             enabled, interval_sec = self._rule_config(settings, kind)
             self._next_due[kind] = (time.monotonic() + interval_sec) if enabled else None
             if self._active_reminder and self._active_reminder.get("kind") == kind:
