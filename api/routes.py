@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import signal
 import webbrowser
 from pathlib import Path
@@ -34,6 +35,33 @@ VALID_PET_ACTIONS = {
     "claude_clawd", "claude_right", "claude_read", "claude_tea", "claude_clawd_cheer",
     "edge_walk", "edge_leave", "interact",
 }
+
+_CATALOG_ACTIONS = frozenset({
+    # Shared actions (20)
+    "u_wave", "u_nod", "u_headshake", "u_shy", "u_heart",
+    "u_dance", "u_spin", "u_cheer", "u_clap", "u_peekaboo",
+    "u_sneeze", "u_hiccup", "u_shiver", "u_sweat", "u_sulk",
+    "u_wonder", "u_idea", "u_stargaze", "u_meditate", "u_doze",
+    # Exclusive actions (30)
+    "codex_typing", "codex_meeting", "codex_deadline", "codex_review", "codex_debug",
+    "codex_kpi", "codex_overtime", "codex_payday", "codex_email", "codex_donut",
+    "gemini_hat", "gemini_cards", "gemini_prism", "gemini_teleport", "gemini_mirror",
+    "gemini_comet", "gemini_catpaw", "gemini_rainbow", "gemini_translate", "gemini_dream",
+    "claude_write", "claude_garden", "claude_knit", "claude_clawd_dance", "claude_poem",
+    "claude_deep", "claude_sorry", "claude_hug", "claude_stars", "claude_cookie",
+    # Extended moods (18)
+    "happy", "excited", "shy", "proud", "love", "calm", "focused", "curious", "zen",
+    "sleepy", "bored", "confused", "sad", "angry", "scared", "cold", "hot", "sick",
+    # Context states (32)
+    "s_drag_panic", "s_dizzy", "s_splat", "s_surprise", "s_tickle", "s_hold", "s_stare",
+    "s_pat_shy", "s_pat_melt", "s_chat_typing", "s_chat_answer", "s_chat_error",
+    "s_focus_start", "s_focus_loop", "s_focus_sprint", "s_focus_paused",
+    "s_short_break", "s_nap", "s_session_done",
+    "s_remind_water", "s_remind_eye", "s_remind_stretch",
+    "s_bored", "s_sleepy", "s_asleep", "s_wake", "s_late_night",
+    "s_gift", "s_downloading", "s_offline", "s_enter", "s_hello",
+})
+_ALL_VALID_PET_ACTIONS = VALID_PET_ACTIONS | _CATALOG_ACTIONS
 
 
 class PetActionRequest(BaseModel):
@@ -239,7 +267,7 @@ async def ignore_update(request: Request, args: UpdateIgnoreRequest) -> UpdateSt
 @router.post("/pet/action")
 async def trigger_pet_action(request: Request, body: PetActionRequest) -> dict[str, Any]:
     _same_origin_guard(request, "Pet actions require a same-origin request")
-    if body.action not in VALID_PET_ACTIONS:
+    if body.action not in _ALL_VALID_PET_ACTIONS:
         raise HTTPException(422, f"Unsupported pet action: {body.action}")
     payload: dict[str, Any] = {"action": body.action}
     if body.speech is not None and body.speech.strip():

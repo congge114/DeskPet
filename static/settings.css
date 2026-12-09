@@ -327,6 +327,7 @@ button { cursor: pointer; }
 }
 .preview-section { display: grid; gap: 6px; }
 .pill-group { display: flex; flex-wrap: wrap; gap: 5px; }
+.pill-group.scroll { max-height: 140px; overflow-y: auto; scrollbar-width: thin; }
 .pill-btn {
     min-height: 28px;
     padding: 3px 9px;

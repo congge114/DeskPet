@@ -1,6 +1,8 @@
 (() => {
     "use strict";
 
+    const extraLines = (typeof window !== "undefined" && window.DeskPetLines) || (typeof module !== "undefined" ? require("./pet-lines.js") : null) || {};
+
     const PET_SIGNATURE_ACTIONS = {
         codex_outline: { sprite: "chat", motion: "outline", label: "总分总提纲", icon: "①" },
         codex_slacking: { sprite: "yawn", motion: "slack", label: "摸鱼注释", icon: "//" },
@@ -18,6 +20,11 @@
         claude_tea: { sprite: "hum", motion: "tea", label: "优雅品茶", icon: "🍵" },
         claude_clawd_cheer: { sprite: "full", motion: "clawd_cheer", label: "举起 Clawd", icon: "🎉" },
     };
+
+    const PET_ACTIONS = {};
+    for (const [id, def] of Object.entries(PET_SIGNATURE_ACTIONS)) {
+        PET_ACTIONS[id] = { ...def, id, category: "signature", scope: id.split("_")[0], tags: ["idle", "interact"], weight: 1, fx: null };
+    }
 
     const PET_MOOD_PRESETS = [
         { id: "idle", label: "待机", short: "就绪" },
@@ -350,6 +357,12 @@
         ...Object.fromEntries(Object.entries(PET_SIGNATURE_ACTIONS).map(([id, def]) => [id, def.motion])),
     };
 
+    for (const [id, character] of Object.entries(PET_CHARACTERS)) {
+        for (const [kind, lines] of Object.entries(extraLines[id] ?? {})) {
+            character.linePools[kind] = [...(character.linePools[kind] ?? []), ...lines];
+        }
+    }
+
     const BUILTIN_IDS = new Set(Object.keys(PET_CHARACTERS));
     const hasOwn = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
     let nextSvgId = 0;
@@ -386,6 +399,12 @@
                 drag_drop: pool("drag_drop", "稳稳着陆！刚刚飞得真开心～"),
                 edge: pool("edge", "先去屏幕边缘靠一会儿，需要我随时叫我哦～"),
             };
+            for (const [kind, lines] of Object.entries(extraLines.generic ?? {})) {
+                linePools[kind] = [
+                    ...(linePools[kind] ?? rawLines[kind] ?? []),
+                    ...lines.map((line) => line.replaceAll("${name}", () => name)),
+                ];
+            }
             PET_CHARACTERS[pack.id] = {
                 id: pack.id,
                 name,
@@ -398,7 +417,8 @@
                 clickPose: pack.sprite_urls.full ? "full" : (pack.sprite_urls.pat ? "pat" : null),
                 mouth: pack.mouth || { x: 50, y: 46 },
                 spriteUrls: { ...pack.sprite_urls },
-                idleActions: ["stretch", "hum", "yawn", "full", "pass"],
+                idleActions: ["stretch", "hum", "yawn", "full", "pass",
+                    ...listActions({ scope: "shared", category: "shared" }).map(({ id }) => id)],
                 signatureActions: ["codex_coffee", "gemini_magic", "claude_tea"],
                 interactActions: [
                     { id: "full", label: "加油打气", icon: "✨" },
@@ -413,12 +433,44 @@
         return PET_CHARACTERS;
     }
 
+    function registerActions(defs) {
+        let count = 0;
+        for (const [id, def] of Object.entries(defs)) {
+            if (!PET_SPRITE_POSES.includes(def?.sprite) || typeof def.motion !== "string") continue;
+            const action = { category: "shared", scope: "shared", tags: ["idle"], weight: 1, fx: null, ...def, id };
+            Object.defineProperty(PET_ACTIONS, id, { value: action, enumerable: true, writable: true, configurable: true });
+            Object.defineProperty(PET_MOTIONS, id, { value: def.motion, enumerable: true, writable: true, configurable: true });
+            count++;
+        }
+        return count;
+    }
+
+    function getAction(id) {
+        return hasOwn(PET_ACTIONS, id) ? PET_ACTIONS[id] : undefined;
+    }
+
+    function getActionFx(id) {
+        const fx = getAction(id)?.fx;
+        return Array.isArray(fx) ? fx : null;
+    }
+
+    function listActions({ scope, category } = {}) {
+        return Object.values(PET_ACTIONS).filter((action) =>
+            (scope === undefined || action.scope === scope) && (category === undefined || action.category === category));
+    }
+
     function resolveSpritePose(pose) {
+        const action = getAction(pose);
+        if (action) return action.sprite;
         if (pose === "blink") return "blink";
         if (pose === "walk" || pose === "edge_top" || pose === "edge_top_peek"
             || pose === "edge_bottom" || pose === "edge_bottom_peek") return "idle";
-        if (hasOwn(PET_SIGNATURE_ACTIONS, pose)) return PET_SIGNATURE_ACTIONS[pose].sprite;
         return PET_SPRITE_POSES.includes(pose) ? pose : "idle";
+    }
+
+    function hasLinePool(characterId, kind) {
+        const { linePools } = PET_CHARACTERS[petId(characterId)];
+        return hasOwn(linePools, kind) && linePools[kind].length > 0;
     }
 
     function buildSpeechLine(characterId, kind = "greeting", seed = 0) {
@@ -430,11 +482,22 @@
         return pool[index];
     }
 
+    const SPRITE_HINTS = Object.freeze({
+        sleep: ["yawn"],
+        happy: ["pass", "full"],
+        sad: ["degraded"],
+        surprised: ["full"],
+        angry: ["error"],
+        shy: ["pat"],
+    });
+
     function getPetSpriteUrl(characterId, pose) {
         const id = petId(characterId);
         const resolved = resolveSpritePose(pose);
         const character = PET_CHARACTERS[id];
         if (character?.isCustom && character.spriteUrls) {
+            const hint = getAction(pose)?.spriteHint;
+            if (hint && character.spriteUrls[hint]) return character.spriteUrls[hint];
             return character.spriteUrls[resolved] || character.spriteUrls.idle;
         }
         return `/static/pets/${id}/${resolved}.webp`;
@@ -582,7 +645,7 @@
             <div class="pet-aura" aria-hidden="true"></div>
             <div class="pet-shadow" aria-hidden="true"></div>
             <div class="pet-body">
-                <img class="pet-img pet-img-main" src="${getPetSpriteUrl(id, pose)}" alt="${c.name}" draggable="false" decoding="async">
+                <img class="pet-img pet-img-main" src="${getPetSpriteUrl(id, mood)}" alt="${c.name}" draggable="false" decoding="async">
                 ${pose === "idle" && c.hasBlink ? `<img class="pet-img pet-img-blink" src="${getPetSpriteUrl(id, "blink")}" alt="" aria-hidden="true" draggable="false" decoding="async">` : ""}
                 ${renderPetFxSvg(id, mood, { idPrefix: prefix })}
             </div>
@@ -594,11 +657,18 @@
         PET_SPRITE_POSES,
         PET_MOTIONS,
         PET_SIGNATURE_ACTIONS,
+        PET_ACTIONS,
+        registerActions,
+        getAction,
+        getActionFx,
+        listActions,
         PET_MOOD_PRESETS,
         petId,
         registerCustomCharacters,
         resolveSpritePose,
+        hasLinePool,
         buildSpeechLine,
+        SPRITE_HINTS,
         getPetSpriteUrl,
         getPoseMotion,
         getCharacterPreloadUrls,

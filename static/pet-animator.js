@@ -3,6 +3,10 @@
 
     const root = typeof window === "undefined" ? globalThis : window;
     const art = root.DeskPetArt ?? (typeof module !== "undefined" ? require("./pet-art.js") : null);
+    const motionsLib = root.DeskPetMotions ?? (typeof module !== "undefined" ? require("./pet-motions.js") : null);
+    const fxLib = root.DeskPetFx ?? (typeof module !== "undefined" ? require("./pet-fx.js") : null);
+    const catalog = root.DeskPetCatalog ?? (typeof module !== "undefined" ? require("./pet-catalog.js") : null);
+    void catalog;
     const SIZE = 384;
     const FRAME_MS = 1000 / 60;
     const TRANSITION_SECONDS = .34;
@@ -24,7 +28,7 @@
     };
     const normalize = (value) => clamp(Number(value) || 0, -1, 1);
     const channelDefaults = {
-        scaleX: 1, scaleY: 1, offsetX: 0, offsetY: 0, tilt: 0, flipX: 1,
+        scaleX: 1, scaleY: 1, offsetX: 0, offsetY: 0, tilt: 0, flipX: 1, alpha: 1,
         headLag: 0, tailLag: 0, pointerX: 0, pointerY: 0, auraAlpha: 0, shadowScale: 1, edgeReveal: 0.54, edgeSlide: 0.16,
     };
 
@@ -136,6 +140,7 @@
             resolved = list[idx];
         } else if (pose === "edge_left") resolved = "edge_left_peek";
         else if (pose === "edge_right") resolved = "edge_right_peek";
+        else if (art.getPetSpriteUrl) return loadImage(art.getPetSpriteUrl(characterId, pose));
         else resolved = art.resolveSpritePose ? art.resolveSpritePose(pose) : (pose === "walk" ? "idle" : pose);
         const url = art.getPetSpriteUrl ? art.getPetSpriteUrl(characterId, resolved) : `/static/pets/${characterId}/${resolved}.webp`;
         return loadImage(url);
@@ -793,7 +798,22 @@
             this.dragVelocity.y *= Math.exp(-8 * dt);
             targets.tilt = -clamp(this.dragVelocity.x * .025, -16, 16) * Math.PI / 180;
             targets.flipX = motion === "walk" && walkFacing === "left" ? -1 : 1;
-            if (motion === "walk") {
+            const lib = motionsLib?.evaluateMotion(motion, t, before);
+            if (lib) {
+                targets.offsetY += lib.targets.offsetY ?? 0;
+                targets.offsetX += lib.targets.offsetX ?? 0;
+                targets.tilt += lib.targets.tilt ?? 0;
+                targets.scaleY += lib.targets.scaleY ?? 0;
+                targets.alpha = lib.targets.alpha ?? targets.alpha;
+                squashWidth = Math.max(squashWidth, lib.targets.squash || 0);
+                for (const ev of lib.events) {
+                    if (ev.type === "sparks") {
+                        const colors = ev.accent ? [art.PET_CHARACTERS[this.state.characterId].accent] : ev.colors;
+                        this.spawnSparks(colors ?? PRISM_COLORS, ev.count ?? 4);
+                    }
+                    else if (ev.type === "dust") this.spawnDust(ev.x ?? .5);
+                }
+            } else if (motion === "walk") {
                 const step = t * 3.4;
                 targets.offsetY = -.08 * Math.sin(Math.PI * (step % 1));
                 targets.tilt += .079 * Math.sin(Math.PI * step);
@@ -1051,7 +1071,8 @@
                 headLag: channel("headLag"), edgeSide, edgeWeight,
                 wave: this.reducedMotion || (pose === "idle" && !this.state.edgeSide) ? 0 : 1,
                 lean: 0,
-                flying: ["float", "jump-twice", "levitate", "spin", "magic"].includes(this.state.motion),
+                flying: ["float", "jump-twice", "levitate", "spin", "magic"].includes(this.state.motion)
+                    || Boolean(motionsLib?.isFlying(this.state.motion)),
             };
 
             const aura = channel("auraAlpha");
@@ -1103,6 +1124,7 @@
             ctx.rotate(rotation);
             ctx.scale(spriteFlip, 1);
             ctx.translate(-params.size * .5, localY);
+            ctx.globalAlpha = channel("alpha");
             const tail = character.tailSprite && loadImage(character.tailSprite).image;
             if (tail) {
                 ctx.save();
@@ -1132,6 +1154,7 @@
             }
             drawDeformedSprite(ctx, sprite, params);
             ctx.restore();
+            ctx.globalAlpha = 1;
 
             const layout = spriteLayout(params);
             const projectPoint = (px, py) => {
@@ -1159,8 +1182,35 @@
             const t = this.reducedMotion ? 0 : this.poseTime;
             const starY = base - size * (pose === "degraded" && character.degradedMouth ? .58 : .68);
             ctx.save();
+            if (this.state.edgeSide && this.state.edgeMood && fxLib) {
+                const effect = this.state.edgeMood === "sleep"
+                    ? { type: "zzz", anchor: "head" }
+                    : { type: "symbols", glyphs: ["✦", "👋"], anchor: "head" };
+                fxLib.drawFxList(ctx, [effect], {
+                    w, size, center, starY, floor, mouth, t, time, fade,
+                    reducedMotion: this.reducedMotion, accent: character.accent,
+                });
+            }
             ctx.globalAlpha = fade;
-            if (pose === "full") {
+            const actionFx = art.getActionFx?.(pose);
+            if (actionFx && fxLib) {
+                ctx.globalAlpha = 1;
+                fxLib.drawFxList(ctx, actionFx, {
+                    w, size, center, starY, floor, mouth, t, time, fade,
+                    reducedMotion: this.reducedMotion, accent: character.accent,
+                    drawGhost: (dx, alpha) => {
+                        if (!this.image) return;
+                        ctx.save();
+                        try {
+                            ctx.globalAlpha = alpha * fade;
+                            ctx.translate(center + (dx - .5) * size, base - size * (372 / SIZE));
+                            drawDeformedSprite(ctx, this.image, { size });
+                        } finally {
+                            ctx.restore();
+                        }
+                    },
+                });
+            } else if (pose === "full") {
                 drawFist(ctx, Math.min(w - size * .12, center + size * .33), starY + size * .18, size * .102, time);
                 if (!this.reducedMotion) this.orbitStars(center, starY, size, time, "#FFF0A3", fade);
             } else if (pose === "degraded") {

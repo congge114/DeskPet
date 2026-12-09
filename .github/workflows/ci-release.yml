@@ -47,8 +47,13 @@ jobs:
       - name: Check frontend JavaScript syntax
         shell: bash
         run: |
+          node --check static/pet-lines.js
           node --check static/pet-art.js
+          node --check static/pet-motions.js
+          node --check static/pet-fx.js
+          node --check static/pet-catalog.js
           node --check static/pet-animator.js
+          node --check static/pet-behavior.js
           node --check static/companion.js
           node --check static/settings.js
 

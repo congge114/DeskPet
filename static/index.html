@@ -7,8 +7,13 @@
     <link rel="icon" type="image/png" href="/static/favicon.png">
     <link rel="stylesheet" href="/static/pet-art.css">
     <link rel="stylesheet" href="/static/settings.css">
+    <script defer src="/static/pet-lines.js"></script>
     <script defer src="/static/pet-art.js"></script>
+    <script defer src="/static/pet-motions.js"></script>
+    <script defer src="/static/pet-fx.js"></script>
+    <script defer src="/static/pet-catalog.js"></script>
     <script defer src="/static/pet-animator.js"></script>
+    <script defer src="/static/pet-behavior.js"></script>
     <script defer src="/static/settings.js"></script>
     <script defer src="/static/vendor/alpine.min.js" integrity="sha384-9Ax3MmS9AClxJyd5/zafcXXjxmwFhZCdsT6HJoJjarvCaAkJlk5QDzjLJm+Wdx5F"></script>
 </head>
@@ -99,6 +104,7 @@
                 <div class="card-head">
                     <div>
                         <h2>60fps 实时动作预览台</h2>
+                        <span class="hint" x-text="catalogStatsText"></span>
                         <span class="hint" x-text="currentCharacter.name + ' · ' + previewLabel"></span>
                     </div>
                     <button type="button" class="btn btn-primary" @click="sendPreviewToPet()">发送到桌宠</button>
@@ -121,7 +127,7 @@
                         <p class="preview-speech" aria-live="polite" x-text="previewSpeech"></p>
                         <div class="preview-section">
                             <span class="field-label">通用心情</span>
-                            <div class="pill-group" role="group" aria-label="预览通用心情">
+                            <div class="pill-group scroll" role="group" aria-label="预览通用心情">
                                 <template x-for="item in moodPresets" :key="item.id">
                                     <button type="button" class="pill-btn"
                                             :aria-pressed="previewPose === item.id"
@@ -132,8 +138,30 @@
                         </div>
                         <div class="preview-section">
                             <span class="field-label">角色招牌动作</span>
-                            <div class="pill-group" role="group" aria-label="预览招牌动作">
+                            <div class="pill-group scroll" role="group" aria-label="预览招牌动作">
                                 <template x-for="action in signatureActions" :key="action.id">
+                                    <button type="button" class="pill-btn"
+                                            :aria-pressed="previewPose === action.id"
+                                            @click="selectPreviewPose(action.id)"
+                                            x-text="action.icon + ' ' + action.label"></button>
+                                </template>
+                            </div>
+                        </div>
+                        <div class="preview-section">
+                            <span class="field-label">通用动作</span>
+                            <div class="pill-group scroll" role="group" aria-label="预览通用动作">
+                                <template x-for="action in sharedActions" :key="action.id">
+                                    <button type="button" class="pill-btn"
+                                            :aria-pressed="previewPose === action.id"
+                                            @click="selectPreviewPose(action.id)"
+                                            x-text="action.icon + ' ' + action.label"></button>
+                                </template>
+                            </div>
+                        </div>
+                        <div class="preview-section">
+                            <span class="field-label">情境状态</span>
+                            <div class="pill-group scroll" role="group" aria-label="预览情境状态">
+                                <template x-for="action in stateActions" :key="action.id">
                                     <button type="button" class="pill-btn"
                                             :aria-pressed="previewPose === action.id"
                                             @click="selectPreviewPose(action.id)"
@@ -317,6 +345,27 @@
                     </span>
                     <input type="checkbox" :checked="config.pet_chatter_enabled"
                            @change="saveConfig({ pet_chatter_enabled: $event.target.checked })">
+                </label>
+
+                <label class="toggle-row">
+                    <span><strong>活跃度</strong></span>
+                    <select :value="config.pet_liveliness" @change="saveConfig({ pet_liveliness: $event.target.value })">
+                        <option value="calm">安静</option>
+                        <option value="normal">标准</option>
+                        <option value="lively">活泼</option>
+                    </select>
+                </label>
+
+                <label class="toggle-row">
+                    <span><strong>自动打瞌睡</strong></span>
+                    <input type="checkbox" :checked="config.pet_auto_sleep"
+                           @change="saveConfig({ pet_auto_sleep: $event.target.checked })">
+                </label>
+
+                <label class="toggle-row">
+                    <span><strong>跟随时段作息</strong></span>
+                    <input type="checkbox" :checked="config.pet_time_aware"
+                           @change="saveConfig({ pet_time_aware: $event.target.checked })">
                 </label>
 
                 <div class="quick-actions" x-show="config.companion_mode === 'pet'">

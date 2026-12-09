@@ -7,8 +7,13 @@
     <link rel="icon" type="image/png" href="/static/favicon.png">
     <link rel="stylesheet" href="/static/pet-art.css">
     <link rel="stylesheet" href="/static/companion.css">
+    <script defer src="/static/pet-lines.js"></script>
     <script defer src="/static/pet-art.js"></script>
+    <script defer src="/static/pet-motions.js"></script>
+    <script defer src="/static/pet-fx.js"></script>
+    <script defer src="/static/pet-catalog.js"></script>
     <script defer src="/static/pet-animator.js"></script>
+    <script defer src="/static/pet-behavior.js"></script>
     <script defer src="/static/companion.js"></script>
     <script defer src="/static/vendor/alpine.min.js" integrity="sha384-9Ax3MmS9AClxJyd5/zafcXXjxmwFhZCdsT6HJoJjarvCaAkJlk5QDzjLJm+Wdx5F"></script>
 </head>
@@ -135,9 +140,14 @@
                 <p class="speech" x-text="speechLine" aria-live="polite"></p>
 
                 <div class="control-block">
-                    <span class="block-label">招牌动作</span>
-                    <div class="chip-grid" role="group" aria-label="角色招牌动作">
-                        <template x-for="action in signatureActionList" :key="action.id">
+                    <div class="action-tabs" role="tablist" aria-label="动作分类">
+                        <button type="button" role="tab" :aria-selected="actionTab === 'mine'"
+                                @click="actionTab = 'mine'" x-text="'专属 (' + signatureActionList.length + ')'"></button>
+                        <button type="button" role="tab" :aria-selected="actionTab === 'shared'"
+                                @click="actionTab = 'shared'" x-text="'通用 (' + sharedActionList.length + ')'"></button>
+                    </div>
+                    <div class="chip-grid scroll" role="group" :aria-label="actionTab === 'mine' ? '专属动作' : '通用动作'">
+                        <template x-for="action in (actionTab === 'mine' ? signatureActionList : sharedActionList)" :key="action.id">
                             <button type="button" class="chip-btn"
                                     :aria-pressed="interactPose === action.id"
                                     @click="playSignatureAction(action.id)">
@@ -155,14 +165,19 @@
                                 @click="toggleEdgeClingAction()"
                                 x-text="edgeState === 'none' ? '去趴边' : '回桌面'"></button>
                     </div>
-                    <div class="mood-grid" role="group" aria-label="切换心情姿态">
-                        <template x-for="item in moodPresets" :key="item.id">
-                            <button type="button" class="mood-btn"
-                                    :aria-pressed="pinnedMood === item.id"
-                                    @click="selectPinnedMood(item.id)"
-                                    x-text="item.label"></button>
-                        </template>
-                    </div>
+                    <template x-for="group in moodGroups" :key="group.id">
+                        <div>
+                            <span class="mood-group-label" x-text="group.label"></span>
+                            <div class="mood-grid" role="group" :aria-label="group.label">
+                                <template x-for="item in group.items" :key="item.id">
+                                    <button type="button" class="mood-btn"
+                                            :aria-pressed="pinnedMood === item.id"
+                                            @click="selectPinnedMood(item.id)"
+                                            x-text="item.label"></button>
+                                </template>
+                            </div>
+                        </div>
+                    </template>
                 </div>
             </div>
 

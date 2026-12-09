@@ -14,7 +14,11 @@ from core.config import ConfigManager, PetSettings
 from core.events import EventBus
 
 _MAX_HISTORY_MESSAGES = 16
-_MOOD_TAG_RE = re.compile(r"^\s*\[mood:(full|pass|degraded|hum|pat|thinking|stretch|idle)\]\s*", re.IGNORECASE)
+_MOOD_TAG_RE = re.compile(
+    r"^\s*\[mood:(full|pass|degraded|hum|pat|thinking|stretch|idle|happy|excited|shy|proud|love|calm|"
+    r"curious|sleepy|confused|sad|angry|scared)\]\s*",
+    re.IGNORECASE,
+)
 
 BUILTIN_SYSTEM_PROMPTS: dict[str, str] = {
     "codex": (
@@ -35,8 +39,9 @@ BUILTIN_SYSTEM_PROMPTS: dict[str, str] = {
 }
 
 _MOOD_GUIDANCE = (
-    "\n请在回复最开头附带一个心情标签，格式严格为 [mood:full]、[mood:pass]、[mood:hum]、"
-    "[mood:pat]、[mood:thinking]、[mood:stretch] 或 [mood:degraded]，随后紧跟正文内容。"
+    "\n请在回复最开头附带一个心情标签，格式如 [mood:happy]，随后紧跟正文内容。"
+    "可选心情为 full、pass、degraded、hum、pat、thinking、stretch、idle、happy、excited、shy、"
+    "proud、love、calm、curious、sleepy、confused、sad、angry、scared。"
 )
 
 

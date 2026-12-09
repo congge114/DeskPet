@@ -32,7 +32,7 @@
             let onReducedMotionChange = null;
 
             return {
-                appVersion: "1.2.2",
+                appVersion: "1.3.0",
                 activeTab: "characters",
                 desktopMode: false,
                 isWindows: /win/i.test(globalThis.navigator?.platform || globalThis.navigator?.userAgent || ""),
@@ -49,7 +49,7 @@
                 aiTestResult: "",
                 packBusy: false,
                 updateState: {
-                    current_version: "1.2.2",
+                    current_version: "1.3.0",
                     state: "idle",
                     update_available: false,
                     can_self_update: false,
@@ -73,6 +73,9 @@
                     pet_edge_cling_enabled: true,
                     pet_edge_cling_delay_sec: 35,
                     pet_chatter_enabled: true,
+                    pet_liveliness: "normal",
+                    pet_auto_sleep: true,
+                    pet_time_aware: true,
                     pomodoro_focus_min: 25,
                     pomodoro_short_break_min: 5,
                     pomodoro_long_break_min: 15,
@@ -168,7 +171,7 @@
                         if (!event.persisted) this.destroy();
                     });
                     this.$watch("config.pet_character", () => {
-                        if (art.PET_SIGNATURE_ACTIONS[this.previewPose]
+                        if (art.getAction(this.previewPose)?.category === "signature"
                             && !this.currentCharacter.signatureActions.includes(this.previewPose)) {
                             this.previewPose = "idle";
                         }
@@ -215,17 +218,36 @@
                 get currentCharacter() { void this.characterVersion; return art.PET_CHARACTERS[art.petId(this.config.pet_character)]; },
                 get signatureActions() {
                     return this.currentCharacter.signatureActions
-                        .filter((id) => Boolean(art.PET_SIGNATURE_ACTIONS[id]))
-                        .map((id) => ({ id, ...art.PET_SIGNATURE_ACTIONS[id] }));
+                        .map((id) => art.getAction(id))
+                        .filter(Boolean);
+                },
+                get sharedActions() {
+                    return art.listActions({ scope: "shared", category: "shared" });
+                },
+                get stateActions() {
+                    return art.listActions({ category: "state" });
+                },
+                get catalogStatsText() {
+                    const signature = art.listActions({ category: "signature" }).length;
+                    const shared = this.sharedActions.length;
+                    const moods = this.moodPresets.length;
+                    const states = window.DeskPetBehavior?.STATE_IDS?.length ?? 0;
+                    const motions = window.DeskPetMotions?.listMotions?.().length ?? 0;
+                    return `图鉴 · ${signature + shared} 个动作 · ${moods} 种心情 · ${states} 种情境 · ${motions} 条运动曲线`;
                 },
                 get previewLabel() {
-                    const sig = art.PET_SIGNATURE_ACTIONS[this.previewPose];
-                    if (sig) return sig.label;
+                    const action = art.getAction(this.previewPose);
+                    if (action) return action.label;
                     return this.moodPresets.find((item) => item.id === this.previewPose)?.label ?? "待机";
                 },
                 get previewSpeech() {
-                    const sig = art.PET_SIGNATURE_ACTIONS[this.previewPose];
-                    const kind = sig ? "interact" : (this.previewPose === "idle" ? "greeting" : this.previewPose);
+                    const action = art.getAction(this.previewPose);
+                    let kind = this.previewPose === "idle" ? "greeting" : this.previewPose;
+                    if (action?.category === "signature" && !art.hasLinePool(this.currentCharacter.id, kind)) {
+                        kind = "interact";
+                    } else if (action?.category === "state" || action?.category === "mood") {
+                        kind = art.hasLinePool(this.currentCharacter.id, this.previewPose) ? this.previewPose : "greeting";
+                    }
                     return art.buildSpeechLine(this.currentCharacter.id, kind, this.previewSeed);
                 },
                 get previewFallbackHtml() {

@@ -112,6 +112,9 @@ class PetSettings(BaseModel):
     pet_edge_cling_enabled: bool = True
     pet_edge_cling_delay_sec: int = Field(default=35, ge=10, le=600)
     pet_chatter_enabled: bool = True
+    pet_liveliness: Literal["calm", "normal", "lively"] = "normal"
+    pet_auto_sleep: bool = True
+    pet_time_aware: bool = True
 
     # Pomodoro focus settings
     pomodoro_focus_min: int = Field(default=25, ge=5, le=120)

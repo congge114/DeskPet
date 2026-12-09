@@ -13,10 +13,12 @@ import zipfile
 BUILTIN_CHARACTER_IDS = frozenset({"codex", "gemini", "claude"})
 PACK_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{1,31}$")
 HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+OPTIONAL_SPRITE_POSES = ("sleep", "happy", "sad", "surprised", "angry", "shy")
 ALLOWED_SPRITE_POSES = frozenset({
     "idle", "blink", "chat", "running", "thinking", "dragging",
     "full", "pass", "degraded", "error", "stretch", "yawn", "hum", "pat",
     "edge_left", "edge_left_peek", "edge_right", "edge_right_peek",
+    *OPTIONAL_SPRITE_POSES,
 })
 ALLOWED_IMAGE_EXTS = frozenset({".webp", ".png"})
 MAX_ZIP_BYTES = 20 * 1024 * 1024
@@ -32,7 +34,9 @@ def _detect_image_ext(data: bytes) -> str | None:
     return None
 
 
-def _validate_pack_id(pack_id: str) -> str:
+def _validate_pack_id(pack_id: Any) -> str:
+    if not isinstance(pack_id, str):
+        raise ValueError("角色 ID 必须以小写字母开头，长度 2-32，仅含小写字母、数字、_ 或 -")
     cleaned = pack_id.strip().lower()
     if not PACK_ID_RE.match(cleaned):
         raise ValueError("角色 ID 必须以小写字母开头，长度 2-32，仅含小写字母、数字、_ 或 -")
@@ -41,8 +45,13 @@ def _validate_pack_id(pack_id: str) -> str:
     return cleaned
 
 
-def _validate_accent(accent: str | None) -> str:
-    value = (accent or "#5B8DEF").strip()
+def _validate_accent(accent: Any) -> str:
+    if accent is None:
+        value = "#5B8DEF"
+    elif isinstance(accent, str):
+        value = accent.strip() or "#5B8DEF"
+    else:
+        raise ValueError("主题色必须为 #RRGGBB 格式")
     if not HEX_COLOR_RE.match(value):
         raise ValueError("主题色必须为 #RRGGBB 格式")
     if value.casefold() == "#ff0000":
@@ -359,6 +368,7 @@ class CharacterPackManager:
                 "dragging": "dragging.webp",
                 "pat": "pat.webp",
             },
+            "optional_sprites": {pose: f"{pose}.webp" for pose in OPTIONAL_SPRITE_POSES},
             "lines": {
                 "greeting": ["喵～今天也要开心工作哦！"],
                 "chatter": ["伸个懒腰继续晒太阳～", "记得喝口温水喵 💧"],

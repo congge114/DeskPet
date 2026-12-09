@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 
 APP_NAME = "DeskPet"
-APP_VERSION = "1.2.2"
+APP_VERSION = "1.3.0"
 GITHUB_REPO = "congge114/DeskPet"
 GITHUB_RELEASES_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 GITHUB_RELEASES_WEB = f"https://github.com/{GITHUB_REPO}/releases/latest"

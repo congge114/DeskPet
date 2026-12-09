@@ -23,10 +23,14 @@ VENDOR = {
     ),
 }
 _SETTINGS_SCRIPT_ORDER = [
-    "/static/pet-art.js", "/static/pet-animator.js", "/static/settings.js", "/static/vendor/alpine.min.js",
+    "/static/pet-lines.js", "/static/pet-art.js", "/static/pet-motions.js", "/static/pet-fx.js",
+    "/static/pet-catalog.js", "/static/pet-animator.js", "/static/pet-behavior.js", "/static/settings.js",
+    "/static/vendor/alpine.min.js",
 ]
 _COMPANION_SCRIPT_ORDER = [
-    "/static/pet-art.js", "/static/pet-animator.js", "/static/companion.js", "/static/vendor/alpine.min.js",
+    "/static/pet-lines.js", "/static/pet-art.js", "/static/pet-motions.js", "/static/pet-fx.js",
+    "/static/pet-catalog.js", "/static/pet-animator.js", "/static/pet-behavior.js", "/static/companion.js",
+    "/static/vendor/alpine.min.js",
 ]
 
 
@@ -70,7 +74,10 @@ def _offline_page_scripts(html: str, expected_order: list[str]) -> bool:
 
 
 def _no_color_key_conflict(root: Path) -> bool:
-    for name in ("companion.css", "companion.js", "pet-art.css", "pet-art.js", "pet-animator.js", "settings.css"):
+    for name in (
+        "companion.css", "companion.js", "pet-art.css", "pet-art.js",
+        "pet-lines.js", "pet-motions.js", "pet-fx.js", "pet-catalog.js", "pet-animator.js", "pet-behavior.js", "settings.css",
+    ):
         path = root / "static" / name
         if path.is_file() and "#ff0000" in path.read_text(encoding="utf-8").casefold():
             return False
