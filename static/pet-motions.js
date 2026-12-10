@@ -3,7 +3,6 @@
 
     const sample = (curve, t) => typeof curve === "function" ? curve(t) : curve;
     const smooth = (t) => t * t * (3 - 2 * t);
-    const clamp = (value, max) => Math.max(0, Math.min(max, value));
 
     function hash(index, seed) {
         let value = Math.imul(index ^ Math.imul(seed, 0x9e3779b1), 0x45d9f3b);
@@ -14,6 +13,13 @@
     const curves = {
         constant: (value) => (t) => sample(value, t),
         sin: (amp, freq, phase = 0) => (t) => sample(amp, t) * Math.sin(sample(freq, t) * t + sample(phase, t)),
+        cos: (amp, freq, phase = 0) => (t) => sample(amp, t) * Math.cos(sample(freq, t) * t + sample(phase, t)),
+        ramp: (rate, period = 0) => (t) => {
+            const cycle = sample(period, t);
+            const tt = cycle > 0 ? ((t % cycle) + cycle) % cycle : t;
+            return sample(rate, t) * tt;
+        },
+        square: (amp, freq, phase = 0) => (t) => sample(amp, t) * (Math.sin(sample(freq, t) * t + sample(phase, t)) >= 0 ? 1 : -1),
         absSin: (amp, freq, phase = 0) => (t) => sample(amp, t) * Math.abs(Math.sin(sample(freq, t) * t + sample(phase, t))),
         posSin: (amp, freq, phase = 0) => (t) => sample(amp, t) * Math.max(0, Math.sin(sample(freq, t) * t + sample(phase, t))),
         hop: (arcs, period = 0) => (t) => {
@@ -72,7 +78,16 @@
         "clawd", "bow", "read", "coffee", "ppt", "magic", "spin", "tea", "clawd_cheer", "shake", "derp",
         "sway", "rock", "squish", "slow", "bob", "proud", "pat", "edge", "peek",
     ]);
-    const channelNames = new Set(["offsetY", "offsetX", "tilt", "scaleY", "alpha", "squash"]);
+    const channelNames = new Set(["offsetY", "offsetX", "tilt", "scaleY", "alpha", "squash", "scaleX", "spin", "skewX", "pivotY", "flip"]);
+    const limits = new Map([
+        ["alpha", [0, 1, 1]],
+        ["squash", [0, .35, 0]],
+        ["scaleX", [-.55, .6, 0]],
+        ["scaleY", [-.45, .5, 0]],
+        ["skewX", [-.42, .42, 0]],
+        ["pivotY", [0, 1, 1]],
+        ["flip", [-1, 1, 1]],
+    ]);
     const motions = new Map();
 
     function defineMotion(id, def, { override = false } = {}) {
@@ -105,9 +120,10 @@
         const targets = {};
         for (const [key, curve] of Object.entries(def.channels)) {
             const value = sample(curve, t);
-            if (!Number.isFinite(value)) targets[key] = key === "alpha" ? 1 : 0;
-            else if (key === "alpha") targets[key] = clamp(value, 1);
-            else if (key === "squash") targets[key] = clamp(value, .3);
+            const [min, max, fallback] = limits.get(key) ?? [-Infinity, Infinity, 0];
+            if (!Number.isFinite(value)) targets[key] = fallback;
+            else if (value < min) targets[key] = min;
+            else if (value > max) targets[key] = max;
             else targets[key] = value;
         }
         const events = def.events.filter(({ every, offset }) => t >= offset

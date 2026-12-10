@@ -4,10 +4,9 @@
     const root = typeof window === "undefined" ? globalThis : window;
     const art = root.DeskPetArt ?? (typeof module !== "undefined" ? require("./pet-art.js") : null);
     const motions = root.DeskPetMotions ?? (typeof module !== "undefined" ? require("./pet-motions.js") : null);
-    const { sin, absSin: abs, posSin: pos, hop, keys, noise, sum } = motions.curves;
+    const { sin, cos, absSin: abs, posSin: pos, ramp, square, hop, keys, decay, noise, sum } = motions.curves;
     const PRISM = ["#D680FF", "#6AD6FF", "#FFE078", "#FF92C2"];
     const GOLD = "#FFD872";
-    const MINT = "#B9E6D3";
 
     const effect = (type, options) => ({ type, ...options });
     const symbols = (...glyphs) => effect("symbols", { glyphs });
@@ -21,196 +20,727 @@
     const jump = (period, start, end, rise) => hop([{ start, end, rise }], period);
     const loop = (period, ...points) => keys(points, { loop: period });
 
-    function action(id, label, icon, sprite, channels, fx, motionOptions) {
-        return { id, label, icon, sprite, channels, fx, ...motionOptions };
+    function action(id, label, icon, sprite, channels, fx, options = {}) {
+        return { id, label, icon, sprite, channels, fx, ...options };
     }
 
     const shared = [
-        action("u_wave", "挥手打招呼", "👋", "chat", { tilt: sin(.06, 6), offsetY: abs(-.012, 6) }, [symbols("✦", "✧")]),
-        action("u_nod", "点头赞同", "🙆", "chat", { offsetY: pos(.022, 7.5), tilt: pos(-.03, 7.5) }, [badge("嗯嗯！")]),
-        action("u_headshake", "摇摇头", "🙅", "idle", { offsetX: sin(.022, 9), tilt: sin(.03, 9) }, [symbols("~", "?")]),
-        action("u_shy", "害羞捂脸", "☺️", "pat", { scaleY: -.03, offsetY: .012, tilt: noise(.025, 6, 1) }, [
-            effect("blush"), effect("symbols", { glyphs: ["♥", "♡"], colors: ["#F49AB8", "#F7C1D4"] }),
-        ], { spriteHint: "shy" }),
-        action("u_heart", "比心", "🫶", "full", { offsetY: abs(-.03, 3.2) }, [
-            prop("heartBig", "hand"), rain("hearts", 8, ["#F49AB8", "#FFC7DA"]),
-        ], { spriteHint: "happy" }),
+        action("u_wave", "挥手打招呼", "👋", "chat", {
+            tilt: sin(.20, 6.5), skewX: sin(.03, 6.5), offsetY: abs(-.06, 6.5), pivotY: .85,
+        }, [symbols("👋", "✦")], {
+            spriteFrames: [{ at: 0, sprite: "chat" }, { at: .45, sprite: "full" }, { at: .9, sprite: "chat" }],
+            spriteLoop: 1.4,
+            backFx: [effect("spotlight")],
+            auraColor: "#FFE078",
+        }),
+        action("u_nod", "点头赞同", "🙆", "chat", {
+            offsetY: pos(.09, 8), scaleY: pos(-.08, 8), tilt: pos(-.16, 8), pivotY: .9,
+        }, [badge("赞同！", "head", { color: "#6DC79B" })], {
+            spriteFrames: [{ at: 0, sprite: "chat" }, { at: .35, sprite: "pass" }],
+            spriteLoop: 1.1,
+        }),
+        action("u_headshake", "摇摇头", "🙅", "idle", {
+            flip: square(1, 5.5), offsetX: sin(.09, 5.5), skewX: sin(.03, 5.5), tilt: sin(.12, 5.5),
+        }, [symbols("✗", "~")]),
+        action("u_shy", "害羞捂脸", "☺️", "pat", {
+            skewX: sin(.03, 4.2), scaleY: sum(-.04, sin(.035, 4.2)), offsetX: sin(.05, 2.1),
+        }, [symbols("♡", "✦")], {
+            spriteFrames: [{ at: 0, sprite: "pat" }, { at: .7, sprite: "blink" }, { at: 1.0, sprite: "pat" }],
+            spriteLoop: 1.6,
+            face: "sparkle_blush",
+            spriteHint: "shy",
+        }),
+        action("u_heart", "比心", "🫶", "thinking", {
+            offsetY: jump(1.8, .25, .95, .18), scaleY: loop(1.8, [0, -.05], [.25, -.08], [.5, .09], [1.1, 0]),
+        }, [prop("heartBig", "center", { scale: 1.5 })], {
+            spriteFrames: [{ at: 0, sprite: "thinking" }, { at: .35, sprite: "full" }, { at: 1.0, sprite: "pass" }],
+            spriteLoop: 1.8,
+            face: "heart_eyes",
+            backFx: [effect("pulseRing", { color: "#F49AB8" })],
+            events: [sparks(1.8, ["#F49AB8", "#FFD6E5"], 8, .4)],
+            spriteHint: "happy",
+        }),
         action("u_dance", "小碎步跳舞", "💃", "hum", {
-            offsetX: loop(.8, [0, -.03], [.4, .03], [.8, -.03]), offsetY: abs(-.035, 7.85), tilt: sin(.05, 3.9),
-        }, [symbols("♪", "♫")], { events: [dust(.4)] }),
-        action("u_spin", "原地转圈", "🌀", "pass", { tilt: sin(.09, 5), offsetY: abs(-.04, 5), squash: pos(.06, 5) }, [effect("speedLines")]),
-        action("u_cheer", "加油打气", "📣", "full", { offsetY: jump(.7, 0, .5, .09) }, [prop("pompom", "hand"), badge("加油！")]),
-        action("u_clap", "鼓掌", "👏", "pass", { offsetY: abs(-.012, 12), scaleY: sin(.015, 12) }, [symbols("👏", "✦")]),
+            flip: square(1, 3.92), offsetX: sin(.13, 3.92), offsetY: abs(-.11, 7.85), skewX: sin(.03, 7.85), tilt: sin(.14, 3.92),
+        }, [symbols("♪", "♫")], {
+            spriteFrames: [{ at: 0, sprite: "hum" }, { at: .4, sprite: "pass" }, { at: .8, sprite: "full" }, { at: 1.2, sprite: "pass" }],
+            spriteLoop: 1.6,
+            face: "headphones",
+            backFx: [effect("stageWave")],
+            events: [dust(.4)],
+        }),
+        action("u_spin", "原地转圈", "🌀", "pass", {
+            flip: cos(1, 7.5), offsetY: sum(-.10, abs(-.08, 3.75)), scaleY: .08,
+        }, [effect("orbit", { colors: PRISM })], {
+            backFx: [effect("speedBurst")],
+            flying: true,
+        }),
+        action("u_cheer", "加油打气", "📣", "full", {
+            offsetY: jump(.75, 0, .52, .16), skewX: sin(.03, 8.37), scaleY: loop(.75, [0, -.07], [.25, .10], [.55, -.06], [.75, 0]),
+        }, [prop("pompom", "hand", { scale: 1.4 }), prop("pompom", "side", { dx: -.68, dy: .14, scale: 1.4 }), badge("加油！", "head")], {
+            spriteFrames: [{ at: 0, sprite: "full" }, { at: .35, sprite: "pass" }],
+            spriteLoop: .75,
+            face: "star_eyes",
+            backFx: [effect("spotlight")],
+            events: [sparks(.75, ["#FFE078", "#FF92C2"], 6, .15)],
+        }),
+        action("u_clap", "鼓掌", "👏", "pass", {
+            offsetY: abs(-.06, 11), scaleX: abs(.065, 11), scaleY: abs(-.045, 11),
+        }, [symbols("👏", "★"), effect("pulseRing", { color: "#FFE078", scale: .7 })]),
         action("u_peekaboo", "躲猫猫", "🙈", "idle", {
-            offsetY: loop(3.2, [0, 0], [.6, .10], [1.8, .10], [2.1, -.03], [2.4, 0]),
-            alpha: loop(3.2, [0, 1], [.6, .25], [1.8, .25], [2.1, 1]),
-        }, [badge("哇！")], { spriteHint: "surprised" }),
-        action("u_sneeze", "打喷嚏", "🤧", "yawn", {
-            tilt: loop(2.6, [0, 0], [.8, -.08], [1, .12], [1.4, 0]),
-            offsetY: loop(2.6, [0, 0], [.8, .02], [1, -.04], [1.4, 0]),
-        }, [effect("shockLines", { anchor: "mouth" })], { events: [dust(2.6, 1)] }),
-        action("u_hiccup", "打嗝", "🫧", "idle", { offsetY: jump(1.4, 0, .25, .05) }, [effect("bubbles", { anchor: "mouth", count: 4 })]),
-        action("u_shiver", "冷到发抖", "🥶", "degraded", { offsetX: noise(.008, 30, 2), tilt: sin(.02, 38), scaleY: -.02 }, [
-            rain("snowflake", 10, ["#DDF3FF", "#BFE4FA"]),
-        ]),
-        action("u_sweat", "紧张流汗", "😅", "error", { tilt: sin(.012, 20) }, [effect("sweat", { anchor: "head" })]),
-        action("u_sulk", "生闷气", "😤", "error", { squash: sum(.06, sin(.02, 3)), scaleY: -.025 }, [
-            effect("steam", { anchor: "head" }), badge("哼", "side", { color: "#E2556A" }),
-        ], { spriteHint: "angry" }),
+            offsetY: loop(3.0, [0, .24], [1.45, .26], [1.65, -.14], [1.95, -.02], [2.6, .02], [3.0, .24]), scaleY: loop(3.0, [0, -.08], [1.45, -.08], [1.68, .10], [2.1, 0], [3.0, -.08]), alpha: loop(3.0, [0, .18], [1.45, .18], [1.62, 1], [2.7, 1], [3.0, .18]),
+        }, [effect("curtain"), badge("哇！", "head")], {
+            spriteFrames: [{ at: 0, sprite: "blink" }, { at: 1.65, sprite: "full" }, { at: 2.3, sprite: "pass" }],
+            spriteLoop: 3.0,
+            face: "shock_face",
+            events: [sparks(3.0, ["#FFE078", "#6AD6FF"], 6, 1.65)],
+            spriteHint: "surprised",
+        }),
+        action("u_sneeze", "打喷嚏", "🤧", "thinking", {
+            scaleY: loop(2.8, [0, 0], [.7, .06], [1.1, .10], [1.2, -.08], [1.5, .04], [2.8, 0]), tilt: loop(2.8, [0, 0], [.9, -.24], [1.18, .34], [1.6, -.04], [2.8, 0]), offsetX: loop(2.8, [0, 0], [.9, -.06], [1.2, .11], [1.8, 0], [2.8, 0]),
+        }, [effect("shockLines", { anchor: "mouth" }), effect("speedBurst")], {
+            spriteFrames: [{ at: 0, sprite: "thinking" }, { at: .7, sprite: "yawn" }, { at: 1.15, sprite: "error" }, { at: 1.85, sprite: "degraded" }],
+            spriteLoop: 2.8,
+            events: [dust(2.8, 1.18)],
+        }),
+        action("u_hiccup", "打嗝", "🫧", "idle", {
+            offsetY: jump(1.5, 0, .26, .13), scaleY: loop(1.5, [0, .08], [.12, -.06], [.3, 0], [1.5, 0]), scaleX: loop(1.5, [0, -.04], [.12, .06], [.3, 0], [1.5, 0]),
+        }, [effect("bubbles", { anchor: "mouth", count: 6 })], {
+            spriteFrames: [{ at: 0, sprite: "idle" }, { at: .05, sprite: "error" }, { at: .3, sprite: "idle" }],
+            spriteLoop: 1.5,
+        }),
+        action("u_shiver", "冷到发抖", "🥶", "idle", {
+            offsetX: noise(.03, 36, 2),
+            offsetY: hop([{ start: .25, end: .5, rise: .07 }, { start: .55, end: .8, rise: .06 }], 1.8),
+        }, [prop("snowflake", "side")], {
+            spriteFrames: [{ at: 0, sprite: "idle" }, { at: .2, sprite: "degraded" }, { at: 1.3, sprite: "stretch" }],
+            spriteLoop: 1.8,
+            backFx: [effect("windGust")],
+        }),
+        action("u_sweat", "紧张流汗", "😅", "error", {
+            scaleY: -.06, skewX: sin(.05, 22), offsetX: noise(.012, 26, 9),
+        }, [effect("sweat", { anchor: "head", count: 4 })], {
+            face: "sweat_face",
+            tint: "saturate(0.75) brightness(0.95)",
+        }),
+        action("u_sulk", "生闷气", "😤", "error", {
+            flip: loop(4.0, [0, -1], [3.1, -1], [3.35, 1], [3.75, 1], [4.0, -1]), scaleX: sum(.055, sin(.025, 4)), scaleY: -.035, offsetX: -.06,
+        }, [badge("哼！", "side", { color: "#E2556A" })], {
+            backFx: [effect("steam", { anchor: "head", color: "#E2556A", count: 4 })],
+            spriteHint: "angry",
+        }),
         action("u_wonder", "好奇张望", "🤔", "thinking", {
-            offsetX: loop(3.6, [0, 0], [.6, -.03], [1.4, -.03], [2, .03], [2.8, .03], [3.2, 0]), tilt: sin(.05, 1.75),
-        }, [symbols("?", "!")]),
-        action("u_idea", "灵光一闪", "💡", "full", { offsetY: jump(2.4, .2, .7, .08) }, [
-            prop("bulb", "head"), effect("pulseRing", { anchor: "head" }),
-        ], { events: [sparks(2.4, ["#FFE078", "#FFF4B8"], 6, .45)] }),
-        action("u_stargaze", "望星空", "🌌", "thinking", { tilt: -.06, offsetY: sin(-.008, 1.6) }, [
-            effect("orbit", { colors: ["#FFE078", "#CBD8F3"] }),
-        ]),
-        action("u_meditate", "冥想", "🧘", "hum", { offsetY: sum(-.05, sin(.012, 1.6)) }, [
-            effect("pulseRing", { anchor: "center", color: MINT }),
-        ], { flying: true }),
-        action("u_doze", "打瞌睡点头", "😪", "yawn", {
-            offsetY: loop(2.4, [0, 0], [1.6, .03], [1.75, -.01], [2, 0]),
-            tilt: loop(2.4, [0, 0], [1.6, .06], [1.75, -.02], [2, 0]),
-        }, [effect("zzz", { anchor: "head" })], { spriteHint: "sleep" }),
+            flip: loop(3.6, [0, 1], [1.6, 1], [1.8, -1], [3.4, -1], [3.6, 1]), offsetX: loop(3.6, [0, -.10], [1.5, -.10], [1.9, .10], [3.3, .10], [3.6, -.10]),
+        }, [symbols("?", "!")], {
+            spriteFrames: [{ at: 0, sprite: "thinking" }, { at: 1.8, sprite: "idle" }],
+            spriteLoop: 3.6,
+        }),
+        action("u_idea", "灵光一闪", "💡", "thinking", {
+            offsetY: jump(2.4, .4, 1.05, .17), scaleY: loop(2.4, [0, -.08], [.42, .10], [.8, .05], [2.4, 0]),
+        }, [prop("bulb", "head", { scale: 1.5 })], {
+            spriteFrames: [{ at: 0, sprite: "thinking" }, { at: .45, sprite: "full" }],
+            spriteLoop: 2.4,
+            face: "star_eyes",
+            auraColor: "#FFE078",
+            backFx: [effect("spotlight"), effect("pulseRing", { anchor: "head", color: "#FFE078" })],
+            events: [sparks(2.4, ["#FFE078", "#FFF4B8"], 8, .45)],
+        }),
+        action("u_stargaze", "望星空", "🌌", "thinking", {
+            tilt: -.22, pivotY: .85, offsetY: sin(-.02, 1.2),
+        }, [prop("telescope", "floor")], {
+            backFx: [effect("starfield")],
+        }),
+        action("u_meditate", "冥想", "🧘", "hum", {
+            offsetY: sum(-.16, sin(.035, 1.8)), scaleY: sin(.03, 1.8),
+        }, [effect("orbit", { colors: ["#B9E6D3", "#FFF0B6"], count: 6 })], {
+            face: "sleep_eyes",
+            auraColor: "#B9E6D3",
+            backFx: [effect("zenLotus")],
+            flying: true,
+        }),
+        action("u_doze", "打瞌睡点头", "😪", "idle", {
+            tilt: loop(2.8, [0, 0], [1.85, .28], [1.98, -.14], [2.35, 0], [2.8, 0]), offsetY: loop(2.8, [0, 0], [1.85, .07], [1.98, -.09], [2.35, 0], [2.8, 0]), pivotY: .95,
+        }, [effect("zzz", { anchor: "head", count: 2 }), effect("shockLines", { anchor: "head" })], {
+            spriteFrames: [{ at: 0, sprite: "idle" }, { at: .4, sprite: "blink" }, { at: 1.95, sprite: "error" }, { at: 2.3, sprite: "yawn" }],
+            spriteLoop: 2.8,
+            spriteHint: "sleep",
+        }),
     ];
 
     const exclusive = {
         codex: [
-            action("codex_typing", "狂敲键盘", "⌨️", "running", { offsetY: abs(-.008, 16), tilt: sin(.012, 8) }, [prop("laptop", "floor"), symbols("{ }", "</>")]),
-            action("codex_meeting", "开会点头", "🗓", "chat", { offsetY: pos(.015, 4) }, [badge("收到，对齐一下")]),
-            action("codex_deadline", "赶 DDL", "🔥", "error", { offsetX: noise(.01, 14, 3), tilt: sin(.03, 11) }, [prop("flame", "head"), prop("clock", "side")]),
-            action("codex_review", "代码审查", "🔍", "thinking", { tilt: sin(.03, 1.4), offsetX: sin(.012, 1.4) }, [
-                prop("magnifier", "hand"), effect("symbols", { glyphs: ["✓", "✗"], colors: ["#5DB884", "#E2556A"] }),
-            ]),
-            action("codex_debug", "抓 Bug", "🐛", "running", {
-                offsetX: loop(1.6, [0, 0], [.5, .04], [.6, .035], [1, 0]), offsetY: jump(1.6, .4, .65, .05),
-            }, [prop("bug", "floor")]),
-            action("codex_kpi", "汇报 KPI", "📈", "full", { tilt: pos(-.05, 3) }, [prop("barChart", "side")]),
-            action("codex_overtime", "加班中", "🌙", "yawn", { scaleY: -.02, tilt: sin(.02, 1.2) }, [prop("moon", "head"), badge("22:00", "side")]),
-            action("codex_payday", "发工资啦", "💰", "pass", { offsetY: abs(-.06, 5.5) }, [rain("coin", 10)], {
-                events: [sparks(1, ["#FFD76F", "#FFF0A3"], 6)],
+            action("codex_typing", "狂敲键盘", "⌨️", "running", {
+                offsetY: abs(-.03, 20), tilt: sin(.06, 14),
+            }, [prop("laptop", "floor", { scale: 1.45 }), symbols("{ }", "</>")], {
+                face: "glasses_glint",
+                backFx: [effect("codeRain")],
             }),
-            action("codex_email", "回邮件", "✉️", "chat", { offsetX: sin(.01, 3) }, [prop("envelope", "hand"), effect("trail")]),
-            action("codex_donut", "下午茶摸鱼", "🍩", "hum", { tilt: sin(.03, 2), offsetY: pos(-.012, 2) }, [
-                prop("donut", "mouth"), effect("steam", { anchor: "mouth" }),
-            ]),
+            action("codex_meeting", "开会点头", "🗓", "chat", {
+                offsetY: pos(.07, 6.5), tilt: pos(-.14, 6.5), scaleY: pos(-.08, 6.5),
+            }, [badge("收到，对齐一下", "head")], {
+                spriteFrames: [{ at: 0, sprite: "chat" }, { at: .6, sprite: "thinking" }],
+                spriteLoop: 1.8,
+                face: "headphones",
+            }),
+            action("codex_deadline", "赶 DDL", "🔥", "error", {
+                offsetX: noise(.045, 22, 3), tilt: sin(.14, 16), offsetY: abs(-.05, 16),
+            }, [prop("flame", "head", { scale: 1.4 }), prop("clock", "side", { scale: 1.35 })], {
+                spriteFrames: [{ at: 0, sprite: "error" }, { at: .4, sprite: "running" }],
+                spriteLoop: .8,
+                face: "angry_brow",
+                tint: "saturate(1.32) contrast(1.06)",
+                auraColor: "#FF8A4C",
+                backFx: [effect("fireRing"), effect("speedBurst")],
+                events: [sparks(.6, ["#FF8A4C", "#FFD872"], 6)],
+            }),
+            action("codex_review", "代码审查", "🔍", "thinking", {
+                scaleX: sum(.065, sin(.025, 1.8)), scaleY: sum(.065, sin(.025, 1.8)), offsetX: sin(.08, 1.8), tilt: sin(.10, 1.8),
+            }, [
+                prop("magnifier", "hand", { scale: 1.5 }), effect("symbols", { glyphs: ["✓", "✗"], colors: ["#5DB884", "#E2556A"] }),
+            ], {
+                face: "glasses_glint",
+            }),
+            action("codex_debug", "抓 Bug", "🐛", "thinking", {
+                offsetX: loop(1.8, [0, -.10], [.45, -.12], [.85, .14], [1.3, .10], [1.8, -.10]), offsetY: jump(1.8, .48, .9, .15),
+            }, [prop("bug", "floor", { scale: 1.45 })], {
+                spriteFrames: [{ at: 0, sprite: "thinking" }, { at: .55, sprite: "running" }, { at: .95, sprite: "pass" }],
+                spriteLoop: 1.8,
+                events: [dust(1.8, .9)],
+            }),
+            action("codex_kpi", "汇报 KPI", "📈", "full", {
+                scaleY: sum(.055, pos(.045, 3)), tilt: -.12, offsetY: -.04,
+            }, [prop("barChart", "side", { scale: 1.5 })], {
+                face: "sunglasses",
+                auraColor: "#FFD872",
+                backFx: [effect("spotlight")],
+            }),
+            action("codex_overtime", "加班中", "🌙", "yawn", {
+                tilt: sum(.04, sin(.035, 1.2)), offsetY: sum(.03, sin(.025, 1.2)),
+            }, [prop("laptop", "floor"), badge("22:00", "side")], {
+                spriteFrames: [{ at: 0, sprite: "yawn" }, { at: 1.4, sprite: "degraded" }],
+                spriteLoop: 2.8,
+                face: "sweat_face",
+                tint: "brightness(0.84) saturate(0.8)",
+                backFx: [effect("starfield")],
+            }),
+            action("codex_payday", "发工资啦", "💰", "full", {
+                offsetY: hop([{ start: .05, end: .55, rise: .17 }, { start: .62, end: 1.20, rise: .21 }], 1.4),
+                flip: loop(1.4, [0, 1], [.8, 1], [.94, -1], [1.10, 1]),
+            }, [rain("coin", 14)], {
+                spriteFrames: [{ at: 0, sprite: "full" }, { at: .4, sprite: "pass" }],
+                spriteLoop: 1.4,
+                face: "star_eyes",
+                auraColor: "#FFD76F",
+                backFx: [effect("spotlight")],
+                events: [sparks(1.4, ["#FFD76F", "#FFF0A3"], 10, .2)],
+                flying: true,
+            }),
+            action("codex_email", "回邮件", "✉️", "chat", {
+                offsetX: loop(1.4, [0, -.07], [.55, .10], [1.1, 0], [1.4, -.07]),
+            }, [prop("envelope", "hand", { scale: 1.4 }), effect("trail")], {
+                spriteFrames: [{ at: 0, sprite: "chat" }, { at: .5, sprite: "running" }],
+                spriteLoop: 1.4,
+            }),
+            action("codex_donut", "下午茶摸鱼", "🍩", "hum", {
+                tilt: sin(.16, 3.2), scaleY: abs(.08, 3.2), offsetY: abs(-.04, 3.2),
+            }, [prop("donut", "mouth", { scale: 1.45 }), effect("steam", { anchor: "mouth" })], {
+                face: "sparkle_blush",
+            }),
         ],
         gemini: [
-            action("gemini_hat", "帽子变兔子", "🎩", "full", { offsetY: jump(2.2, .3, .8, .07) }, [
-                prop("topHat", "side"), prop("rabbit", "side", { dy: -.08 }),
-            ], { events: [sparks(2.2, PRISM, 6, .6)] }),
-            action("gemini_cards", "扑克魔术", "🃏", "chat", { tilt: sin(.04, 3) }, [prop("cards", "hand")]),
-            action("gemini_prism", "棱镜分光", "🔮", "thinking", { offsetY: sum(-.04, sin(.01, 2)) }, [
-                prop("prism", "hand"), effect("beam", { colors: PRISM }),
-            ], { flying: true }),
+            action("gemini_hat", "帽子变兔子", "🎩", "thinking", {
+                offsetY: jump(2.4, .75, 1.4, .16), tilt: loop(2.4, [0, -.14], [.8, .16], [1.4, 0], [2.4, -.14]),
+            }, [prop("topHat", "side", { scale: 1.45 }), prop("rabbit", "side", { dy: -.14, scale: 1.4 })], {
+                spriteFrames: [{ at: 0, sprite: "thinking" }, { at: .75, sprite: "dragging" }, { at: 1.25, sprite: "full" }],
+                spriteLoop: 2.4,
+                face: "smug_grin",
+                backFx: [effect("magicCircle", { colors: PRISM })],
+                events: [sparks(2.4, PRISM, 10, 1.15)],
+            }),
+            action("gemini_cards", "扑克魔术", "🃏", "chat", {
+                flip: square(1, 3.2), tilt: sin(.08, 6.4), offsetY: abs(-.05, 6.4),
+            }, [prop("cards", "hand", { scale: 1.5 })], {
+                face: "smug_grin",
+                backFx: [effect("speedBurst", { colors: PRISM })],
+            }),
+            action("gemini_prism", "棱镜分光", "🔮", "thinking", {
+                offsetY: sum(-.14, sin(.04, 2.2)), spin: sin(.18, 1.6), pivotY: .5,
+            }, [prop("prism", "hand", { scale: 1.45 }), effect("beam", { colors: PRISM })], {
+                auraColor: "#D680FF",
+                backFx: [effect("magicCircle", { colors: PRISM })],
+                flying: true,
+            }),
             action("gemini_teleport", "瞬移", "✨", "dragging", {
-                alpha: loop(2.4, [0, 1], [.4, 0], [.9, 0], [1.3, 1]),
-                offsetX: loop(2.4, [0, 0], [.4, 0], [.41, .08], [1.3, .08], [1.31, 0]),
-            }, [effect("afterimage")], { events: [sparks(2.4, PRISM, 8, .4)] }),
-            action("gemini_mirror", "分身术", "👯", "pass", { offsetX: sin(.02, 2) }, [effect("afterimage")]),
+                alpha: loop(2.2, [0, 1], [.35, 0], [.75, 0], [1.0, 1], [1.5, 1], [1.85, 0], [2.05, 0], [2.2, 1]),
+                offsetX: loop(2.2, [0, -.16], [.55, -.16], [.56, .16], [1.92, .16], [1.93, -.16], [2.2, -.16]),
+            }, [], {
+                spriteFrames: [{ at: 0, sprite: "dragging" }, { at: .27, sprite: "blink" },
+                    { at: .92, sprite: "dragging" }, { at: 1.78, sprite: "blink" }, { at: 2.08, sprite: "dragging" }],
+                spriteLoop: 2.2,
+                backFx: [effect("magicCircle", { colors: PRISM, scale: .8 })],
+                events: [sparks(2.2, PRISM, 10, .35), sparks(2.2, PRISM, 8, .85),
+                    sparks(2.2, PRISM, 8, 1.85), sparks(2.2, PRISM, 8, 2.05)],
+                flying: true,
+            }),
+            action("gemini_mirror", "分身术", "👯", "pass", {
+                offsetX: sin(.09, 3.2), offsetY: abs(-.08, 6.4), flip: square(1, 3.2),
+            }, [effect("orbit", { colors: PRISM, count: 4 })], {
+                backFx: [effect("clones", { mode: "mirror" })],
+            }),
             action("gemini_comet", "骑彗星", "☄️", "dragging", {
-                offsetY: sum(-.12, sin(.02, 2.4)), offsetX: sin(.05, 1.2), tilt: sin(.08, 1.2),
-            }, [prop("comet", "floor"), effect("trail", { colors: PRISM })], { flying: true }),
-            action("gemini_catpaw", "招财猫爪", "🐾", "pat", { tilt: pos(.05, 5) }, [prop("paw", "hand")]),
-            action("gemini_rainbow", "彩虹桥", "🌈", "full", { offsetY: abs(-.03, 2.5) }, [prop("rainbow", "head")]),
-            action("gemini_translate", "多语问候", "🌐", "chat", { tilt: sin(.03, 2.4) }, [
-                effect("badge", { anchor: "head", texts: ["你好", "Hello", "こんにちは"], cycle: 1.2 }),
-            ]),
-            action("gemini_dream", "星梦漂浮", "💫", "yawn", { offsetY: sum(-.08, sin(.015, 1.4)), tilt: sin(.04, .7) }, [
-                prop("moon", "head"), effect("zzz", { colors: PRISM }),
-            ], { flying: true }),
+                offsetY: sum(-.18, sin(.05, 2.8)), offsetX: sin(.14, 1.4), spin: sum(-.18, sin(.10, 1.4)), pivotY: .5,
+            }, [prop("comet", "floor", { scale: 1.5 })], {
+                face: "star_eyes",
+                backFx: [effect("starfield"), effect("trail", { colors: PRISM })],
+                flying: true,
+            }),
+            action("gemini_catpaw", "招财猫爪", "🐾", "pat", {
+                tilt: sin(.22, 6.2), offsetY: abs(-.05, 6.2),
+            }, [prop("paw", "hand", { scale: 1.5 }), rain("coin", 6)], {
+                face: "smug_grin",
+                auraColor: "#FFE078",
+            }),
+            action("gemini_rainbow", "彩虹桥", "🌈", "pass", {
+                offsetX: sin(.16, 3.14), offsetY: abs(-.19, 3.14), tilt: cos(.22, 3.14), pivotY: .6,
+            }, [symbols("✦", "🌈")], {
+                spriteFrames: [{ at: 0, sprite: "pass" }, { at: .9, sprite: "full" }],
+                spriteLoop: 2.0,
+                backFx: [effect("rainbowArch")],
+                events: [sparks(1.0, PRISM, 6)],
+                flying: true,
+            }),
+            action("gemini_translate", "多语问候", "🌐", "chat", {
+                flip: cos(1, 2.6), offsetY: abs(-.06, 5.2),
+            }, [effect("badge", { anchor: "head", texts: ["你好！", "Hello!", "こんにちは!", "Bonjour!"], cycle: 1.1 })], {
+                backFx: [effect("pulseRing", { colors: PRISM })],
+            }),
+            action("gemini_dream", "星梦漂浮", "💫", "yawn", {
+                offsetY: sum(-.16, sin(.04, 1.4)), tilt: sin(.10, 1.0),
+            }, [prop("moon", "floor", { scale: 1.5 }), effect("zzz", { colors: PRISM })], {
+                face: "mask_sleep",
+                tint: "brightness(0.88) saturate(0.95)",
+                backFx: [effect("starfield")],
+                flying: true,
+            }),
         ],
         claude: [
-            action("claude_write", "写信", "✒️", "thinking", { tilt: sin(.015, 3) }, [prop("quill", "hand"), prop("paper", "floor")]),
-            action("claude_garden", "浇花", "🌷", "hum", { tilt: -.05 }, [prop("wateringCan", "hand"), prop("flower", "floor")]),
-            action("claude_knit", "织围巾", "🧶", "hum", { tilt: sin(.02, 4) }, [prop("yarn", "floor")]),
-            action("claude_clawd_dance", "和 Clawd 跳舞", "🦀", "pass", { offsetX: sin(.025, 3), offsetY: abs(-.04, 6) }, [
-                prop("clawd", "floor"), symbols("♪", "♫"),
-            ]),
-            action("claude_poem", "吟诗", "📜", "chat", { tilt: sin(.02, 1.2) }, [badge("春眠不觉晓…")]),
-            action("claude_deep", "深度思考", "💭", "thinking", { tilt: -.03, offsetY: sin(-.006, 1) }, [effect("thoughtBubble", { anchor: "head" })]),
+            action("claude_write", "写信", "✒️", "thinking", {
+                tilt: sum(.10, sin(.05, 5.5)), offsetY: .04,
+            }, [prop("quill", "hand", { scale: 1.45 }), prop("paper", "floor", { scale: 1.45 })], {
+                face: "glasses_glint",
+            }),
+            action("claude_garden", "浇花", "🌷", "hum", {
+                tilt: -.24, offsetX: -.06, pivotY: .95,
+            }, [prop("wateringCan", "hand", { scale: 1.45 }), prop("flower", "floor", { scale: 1.55 }), rain("drops", 5, ["#9BE5FF", "#BFE4FA"])]),
+            action("claude_knit", "织围巾", "🧶", "hum", {
+                tilt: sin(.11, 4.4), scaleX: sin(.06, 4.4), offsetY: abs(-.025, 4.4),
+            }, [prop("yarn", "floor", { scale: 1.55 }), prop("scarf", "hand")], {
+                backFx: [effect("pulseRing", { color: "#F7C1D4", scale: .85 })],
+            }),
+            action("claude_clawd_dance", "和 Clawd 跳舞", "🦀", "pass", {
+                offsetX: sin(.12, 3.5), offsetY: abs(-.12, 7.0), flip: square(1, 3.5), tilt: sin(.16, 3.5),
+            }, [prop("clawd", "floor", { scale: 1.55 }), symbols("♪", "♫")], {
+                spriteFrames: [{ at: 0, sprite: "pass" }, { at: .6, sprite: "hum" }, { at: 1.2, sprite: "full" }],
+                spriteLoop: 1.8,
+                backFx: [effect("stageWave")],
+                events: [dust(.45)],
+            }),
+            action("claude_poem", "吟诗", "📜", "chat", {
+                tilt: sin(.20, 2.2), offsetY: abs(-.03, 4.4), pivotY: .9,
+            }, [effect("badge", { anchor: "head", texts: ["春眠不觉晓", "处处闻啼鸟", "夜来风雨声"], cycle: 1.5 })], {
+                backFx: [rain("petals", 8, ["#F7B9D0", "#FFD6E5"])],
+            }),
+            action("claude_deep", "深度思考", "💭", "thinking", {
+                offsetY: sum(-.07, sin(.025, 1.4)), tilt: -.10,
+            }, [effect("thoughtBubble", { anchor: "head", scale: 1.35 })], {
+                face: "glasses_glint",
+                backFx: [effect("zenLotus", { color: "#D9CDF6" })],
+                flying: true,
+            }),
             action("claude_sorry", "抱歉深鞠躬", "🙇", "error", {
-                offsetY: loop(3, [0, 0], [.6, .04], [1.8, .04], [2.4, 0]),
-                tilt: loop(3, [0, 0], [.6, -.09], [1.8, -.09], [2.4, 0]),
-            }, [effect("sweat", { anchor: "head" })]),
-            action("claude_hug", "拥抱", "🤗", "pat", { squash: pos(.05, 2.2), offsetY: pos(.01, 2.2) }, [prop("heartBig", "center")]),
-            action("claude_stars", "数星星", "⭐", "yawn", { tilt: -.05 }, [effect("orbit"), symbols("1", "2")]),
-            action("claude_cookie", "烤饼干", "🍪", "full", { offsetY: abs(-.02, 3) }, [prop("cookie", "hand"), effect("steam", { anchor: "hand" })]),
+                tilt: loop(3.0, [0, 0], [.55, -.42], [1.95, -.42], [2.55, 0], [3.0, 0]), offsetY: loop(3.0, [0, 0], [.55, .10], [1.95, .10], [2.55, 0], [3.0, 0]), scaleY: loop(3.0, [0, 0], [.55, -.08], [1.95, -.08], [2.55, 0], [3.0, 0]), pivotY: .92,
+            }, [badge("非常抱歉！", "head")], {
+                spriteFrames: [{ at: 0, sprite: "error" }, { at: .6, sprite: "blink" }, { at: 2.2, sprite: "chat" }],
+                spriteLoop: 3.0,
+                face: "sweat_face",
+            }),
+            action("claude_hug", "拥抱", "🤗", "pat", {
+                scaleX: sum(.05, pos(.06, 2.4)), scaleY: sum(.04, pos(.055, 2.4)), offsetY: pos(-.05, 2.4),
+            }, [prop("heartBig", "center", { scale: 1.6 })], {
+                face: "heart_eyes",
+                auraColor: "#F7B9D0",
+                backFx: [effect("pulseRing", { color: "#F7B9D0" })],
+            }),
+            action("claude_stars", "数星星", "⭐", "yawn", {
+                offsetX: sin(.10, 1.1), tilt: sum(-.14, sin(.08, 2.2)), offsetY: abs(-.04, 2.2),
+            }, [prop("clawd", "floor")], {
+                backFx: [effect("constellation")],
+            }),
+            action("claude_cookie", "烤饼干", "🍪", "hum", {
+                offsetY: abs(-.08, 3.9), tilt: sin(.12, 3.9),
+            }, [prop("cookie", "hand", { scale: 1.5 }), effect("steam", { anchor: "hand" })], {
+                spriteFrames: [{ at: 0, sprite: "hum" }, { at: .7, sprite: "full" }],
+                spriteLoop: 1.6,
+                face: "sparkle_blush",
+                auraColor: "#FFD89B",
+            }),
         ],
     };
 
-    function mood(id, label, short, group, icon, sprite, channels, fx, motionOptions) {
-        return { ...action(id, label, icon, sprite, channels, fx, motionOptions), short, group };
+    function mood(id, label, short, group, icon, sprite, channels, fx, options = {}) {
+        return { ...action(id, label, icon, sprite, channels, fx, options), short, group };
     }
 
     const moods = [
-        mood("happy", "开开心心", "开心", "positive", "😊", "pass", { offsetY: abs(-.02, 3) }, [symbols("♪", "✦")], { spriteHint: "happy" }),
-        mood("excited", "超级兴奋", "兴奋", "positive", "🎉", "full", { offsetY: abs(-.05, 6) }, [effect("speedLines")], {
+        mood("happy", "开开心心", "开心", "positive", "😊", "pass", {
+            flip: square(1, 2.6), offsetY: abs(-.10, 5.2), tilt: sin(.14, 5.2),
+        }, [symbols("♪", "✦")], {
+            spriteFrames: [{ at: 0, sprite: "pass" }, { at: .6, sprite: "full" }],
+            spriteLoop: 1.2,
+            auraColor: "#FFE078",
+            backFx: [effect("stageWave")],
             spriteHint: "happy",
-            events: [sparks(1.5, null, 4)],
         }),
-        mood("shy", "有点害羞", "害羞", "positive", "☺️", "pat", { tilt: noise(.02, 3, 4), scaleY: -.02 }, [effect("blush")], { spriteHint: "shy" }),
-        mood("proud", "得意洋洋", "得意", "positive", "🌟", "full", { tilt: -.04, offsetY: -.01 }, [effect("orbit", { color: GOLD })]),
-        mood("love", "满心喜欢", "喜欢", "positive", "💕", "pat", { offsetY: sin(-.01, 2) }, [rain("hearts", 6)]),
-        mood("calm", "心平气和", "平静", "calm", "🌿", "idle", { offsetY: sin(-.006, 1.2) }, [effect("pulseRing", { color: "#D9E9E5", scale: .8 })]),
-        mood("focused", "专注模式", "专注", "calm", "🎯", "thinking", { tilt: sin(.008, 1) }, [symbols("…", "✦")]),
-        mood("curious", "好奇宝宝", "好奇", "calm", "🔎", "thinking", { tilt: sin(.05, 1.2) }, [symbols("?", "?")]),
-        mood("zen", "佛系躺平", "佛系", "calm", "🧘", "hum", { offsetY: sum(-.03, sin(.01, 1)) }, [effect("pulseRing", { color: MINT })], { flying: true }),
-        mood("sleepy", "困困的", "困倦", "low", "😴", "yawn", { offsetY: sin(.01, .8), tilt: sin(.03, .8) }, [effect("zzz")], { spriteHint: "sleep" }),
-        mood("bored", "好无聊", "无聊", "low", "😐", "idle", { scaleY: -.02, tilt: sin(.02, .6) }, [badge("…")]),
-        mood("confused", "一脸困惑", "困惑", "low", "😵‍💫", "degraded", { tilt: sin(.06, 1.5) }, [symbols("?", "？")]),
-        mood("sad", "有点低落", "低落", "low", "😢", "degraded", { scaleY: -.03, offsetY: .012 }, [rain("drops", 5, ["#A9CFEF"])], { spriteHint: "sad" }),
-        mood("angry", "气鼓鼓", "生气", "low", "😤", "error", { squash: .07, offsetX: noise(.006, 18, 5) }, [
-            effect("steam", { anchor: "head", color: "#E2556A" }),
-        ], { spriteHint: "angry" }),
-        mood("scared", "吓一跳", "害怕", "low", "😨", "error", { offsetX: noise(.01, 24, 6), scaleY: -.03 }, [
-            effect("sweat", { anchor: "head" }), effect("shockLines"),
-        ], { spriteHint: "surprised" }),
-        mood("cold", "好冷呀", "好冷", "low", "❄️", "degraded", { tilt: sin(.015, 30) }, [rain("snowflake")]),
-        mood("hot", "热化了", "好热", "low", "☀️", "yawn", { scaleY: sin(-.02, 1.5) }, [effect("sweat"), effect("steam")]),
-        mood("sick", "不太舒服", "不适", "low", "🤒", "degraded", { tilt: sin(.03, .9), offsetY: .01 }, [symbols("~", "~")]),
+        mood("excited", "超级兴奋", "兴奋", "positive", "🎉", "full", {
+            offsetY: hop([{ start: 0, end: .32, rise: .11 }, { start: .39, end: .73, rise: .15 },
+                { start: .8, end: 1.23, rise: .20 }], 1.3),
+            flip: square(1, 4.83), tilt: sin(.10, 9.66),
+        }, [effect("confetti")], {
+            face: "star_eyes",
+            tint: "brightness(1.12) saturate(1.22)",
+            auraColor: "#FF92C2",
+            backFx: [effect("speedBurst", { colors: PRISM })],
+            events: [sparks(1.3, PRISM, 8, .15)],
+            flying: true,
+            spriteHint: "happy",
+        }),
+        mood("shy", "有点害羞", "害羞", "positive", "☺️", "pat", {
+            scaleX: -.075, scaleY: -.07, offsetY: .06, tilt: sum(-.10, noise(.06, 4, 4)),
+        }, [], {
+            face: "sparkle_blush",
+            auraColor: "#F7B9D0",
+            backFx: [effect("pulseRing", { color: "#F7B9D0", scale: .85 })],
+            spriteHint: "shy",
+        }),
+        mood("proud", "得意洋洋", "得意", "positive", "🌟", "full", {
+            scaleY: .10, tilt: -.14, offsetY: -.04,
+        }, [effect("orbit", { color: GOLD })], {
+            face: "crown",
+            tint: "brightness(1.06) saturate(1.12)",
+            auraColor: "#FFD872",
+            backFx: [effect("spotlight")],
+        }),
+        mood("love", "满心喜欢", "喜欢", "positive", "💕", "pat", {
+            tilt: sin(.16, 2.4), scaleY: sin(.06, 4.8), offsetY: abs(-.05, 2.4),
+        }, [rain("hearts", 10, ["#F49AB8", "#FFC7DA"])], {
+            face: "heart_eyes",
+            auraColor: "#F49AB8",
+            backFx: [effect("pulseRing", { color: "#F49AB8" })],
+        }),
+        mood("calm", "心平气和", "平静", "calm", "🌿", "idle", {
+            skewX: sin(.03, 1.3), offsetY: sin(-.025, 1.3),
+        }, [effect("pulseRing", { color: "#D9E9E5", scale: .9 })], {
+            auraColor: "#B9E6D3",
+            backFx: [rain("petals", 8, ["#F7C1D4", "#FFF0B6", "#B9E6D3"])],
+        }),
+        mood("focused", "专注模式", "专注", "calm", "🎯", "thinking", {
+            tilt: sin(.025, 1.4), offsetY: sin(-.02, 1.4),
+        }, [prop("laptop", "floor", { scale: 1.25 })], {
+            face: "glasses_glint",
+            auraColor: "#7AD8F5",
+            backFx: [effect("magicCircle", { colors: ["#7AD8F5", "#B9E6D3"] })],
+        }),
+        mood("curious", "好奇宝宝", "好奇", "calm", "🔎", "thinking", {
+            scaleX: sum(.07, sin(.04, 1.6)), scaleY: sum(.07, sin(.04, 1.6)), tilt: sin(.22, 1.6), offsetY: -.04,
+        }, [prop("magnifier", "hand", { scale: 1.4 }), symbols("?", "?")]),
+        mood("zen", "佛系躺平", "佛系", "calm", "🧘", "hum", {
+            offsetY: sum(-.06, sin(.025, 1.2)), tilt: sin(.055, 1.2),
+        }, [effect("cloudPad"), badge("随缘～", "head")], {
+            spriteFrames: [{ at: 0, sprite: "hum" }, { at: 1.8, sprite: "blink" }, { at: 2.2, sprite: "hum" }],
+            spriteLoop: 3.6,
+            flying: true,
+            auraColor: "#B9E6D3",
+            backFx: [effect("zenLotus")],
+        }),
+        mood("sleepy", "困困的", "困倦", "low", "😴", "yawn", {
+            offsetY: sum(-.05, sin(.03, 1.1)), tilt: sin(.14, 1.1),
+        }, [effect("zzz", { count: 3 })], {
+            face: "mask_sleep",
+            tint: "brightness(0.86) saturate(0.85)",
+            spriteHint: "sleep",
+        }),
+        mood("bored", "好无聊", "无聊", "low", "😐", "idle", {
+            offsetY: sum(.04, jump(4, 2.15, 2.75, .07)),
+            tilt: loop(4, [0, 0], [1.65, .11], [2.15, .11], [2.75, -.04], [4, 0]), scaleY: sin(.035, 1.57),
+        }, [badge("好无聊…", "head")], {
+            face: "sweat_face",
+        }),
+        mood("confused", "一脸困惑", "困惑", "low", "😵‍💫", "degraded", {
+            tilt: loop(2.8, [0, -.32], [1.2, -.32], [1.5, .32], [2.6, .32], [2.8, -.32]), pivotY: .8,
+        }, [symbols("?", "？")], {
+            face: "spiral_eyes",
+        }),
+        mood("sad", "有点低落", "低落", "low", "😢", "degraded", {
+            scaleY: -.08, scaleX: -.06, offsetY: .08, tilt: -.10,
+        }, [], {
+            face: "tears",
+            tint: "saturate(0.50) brightness(0.88)",
+            backFx: [effect("stormCloud")],
+            spriteHint: "sad",
+        }),
+        mood("angry", "气鼓鼓", "生气", "low", "😤", "error", {
+            offsetY: abs(-.08, 12), scaleX: sum(.045, abs(.05, 12)), scaleY: -.02, offsetX: noise(.02, 24, 5),
+        }, [effect("steam", { anchor: "head", color: "#E2556A" })], {
+            face: "angry_brow",
+            tint: "saturate(1.38) contrast(1.08)",
+            auraColor: "#E2556A",
+            backFx: [effect("fireRing")],
+            events: [dust(.5)],
+            spriteHint: "angry",
+        }),
+        mood("scared", "吓一跳", "害怕", "low", "😨", "error", {
+            offsetY: sum(jump(1.4, 0, .35, .11), noise(.012, 28, 6)), offsetX: noise(.022, 32, 6),
+        }, [effect("sweat", { count: 1 })], {
+            face: "shock_face",
+            backFx: [effect("speedBurst")],
+            flying: true,
+            spriteHint: "surprised",
+        }),
+        mood("cold", "好冷呀", "好冷", "low", "❄️", "yawn", {
+            scaleX: -.04, scaleY: -.04, tilt: sin(.04, 2.2),
+        }, [prop("cup", "mouth", { scale: 1.3 }), effect("steam", { anchor: "mouth", color: "#FFFFFF" }),
+            rain("snowflake", 8, ["#E6F6FF", "#BFE4FA"])], {
+            auraColor: "#BFE4FA",
+        }),
+        mood("hot", "热化了", "好热", "low", "☀️", "yawn", {
+            offsetY: sin(.015, 1.6), tilt: sin(.06, 1.6),
+        }, [prop("fan", "hand", { scale: 1.35 }), prop("popsicle", "side", { dy: .12, scale: 1.2 }),
+            effect("sweat", { count: 1 })], {
+            face: "sparkle_blush",
+            auraColor: "#FFD872",
+            backFx: [effect("heatWave")],
+        }),
+        mood("sick", "不太舒服", "不适", "low", "🤒", "degraded", {
+            tilt: sin(.16, 1.2), offsetY: .05, scaleY: -.08,
+        }, [symbols("~")], {
+            face: "fever_patch",
+            tint: "saturate(0.55) hue-rotate(46deg) brightness(0.94)",
+        }),
     ];
 
     const states = [
-        action("s_drag_panic", "慌张拖拽", "😰", "dragging", { tilt: sin(.12, 14), offsetX: sin(.02, 14) }, [effect("sweat"), effect("speedLines")]),
-        action("s_dizzy", "转晕了", "💫", "degraded", { tilt: sin(.08, 3), offsetX: sin(.02, 3) }, [effect("orbit", { color: GOLD }), symbols("@", "~")]),
+        action("s_drag_panic", "慌张拖拽", "😰", "dragging", {
+            spin: sin(.35, 16), offsetX: sin(.04, 16), pivotY: .35,
+        }, [effect("sweat", { count: 4 })], {
+            face: "shock_face",
+            backFx: [effect("speedBurst")],
+        }),
+        action("s_dizzy", "转晕了", "💫", "degraded", {
+            spin: sin(.28, 3.6), offsetX: sin(.09, 3.6), offsetY: cos(.04, 3.6), pivotY: .55,
+        }, [effect("orbit", { color: GOLD, count: 6 }), symbols("@", "💫")], {
+            face: "spiral_eyes",
+        }),
         action("s_splat", "摔扁了", "💥", "degraded", {
-            squash: keys([[0, .25], [.5, .05], [1, 0]]), scaleY: keys([[0, -.2], [.5, -.03], [1, 0]]),
-        }, [effect("shockLines", { anchor: "floor" })], { events: [dust(9)] }),
-        action("s_surprise", "惊喜", "❗", "full", { offsetY: jump(9, 0, .35, .08) }, [badge("!")], { spriteHint: "surprised" }),
-        action("s_tickle", "挠痒痒", "😆", "pat", { offsetX: noise(.012, 16, 7), tilt: sin(.05, 12) }, [symbols("哈", "嘻")]),
-        action("s_hold", "被抱住", "🤲", "dragging", { squash: .05, tilt: sin(.02, 3) }, [effect("blush")]),
-        action("s_stare", "盯着看", "👀", "thinking", { tilt: sin(.02, .8) }, [symbols("👀", "✦")]),
-        action("s_pat_shy", "摸摸害羞", "☺️", "pat", { scaleY: -.03, tilt: noise(.02, 5, 8) }, [effect("blush"), symbols("♥", "♡")], { spriteHint: "shy" }),
-        action("s_pat_melt", "摸到融化", "🥰", "pat", { scaleY: sum(-.08, sin(.02, 2)), squash: .1 }, [rain("hearts"), effect("blush")]),
-        action("s_chat_typing", "正在输入", "⌨️", "chat", { tilt: sin(.04, 2), offsetX: .01 }, [symbols("…", "…")]),
-        action("s_chat_answer", "正在回答", "💬", "chat", { offsetY: abs(-.008, 9) }, [symbols("✦", "✧")]),
-        action("s_chat_error", "聊天出错", "😅", "error", { tilt: sin(.03, 9) }, [effect("sweat")]),
-        action("s_focus_start", "开始专注", "🎯", "full", { offsetY: jump(9, .1, .5, .06) }, [badge("开工！")]),
-        action("s_focus_loop", "专注中", "💻", "running", { offsetY: abs(-.006, 14) }, [prop("laptop", "floor"), symbols("…", "✦")]),
-        action("s_focus_sprint", "专注冲刺", "🔥", "running", { offsetY: abs(-.012, 18), tilt: sin(.02, 9) }, [effect("speedLines"), prop("flame", "head")]),
-        action("s_focus_paused", "专注暂停", "⏸", "thinking", { tilt: -.03 }, [badge("等你回来")]),
-        action("s_short_break", "短暂休息", "☕", "stretch", { scaleY: sin(.05, 1.8) }, [symbols("♪", "✦")]),
-        action("s_nap", "小睡片刻", "💤", "yawn", { offsetY: sin(.01, .7), scaleY: sin(.015, .7) }, [prop("pillow", "floor"), effect("zzz")], { spriteHint: "sleep" }),
+            scaleY: keys([[0, -.08], [.22, .06], [.58, 0]]),
+            scaleX: keys([[0, .04], [.22, .06], [.58, 0]]),
+            offsetY: keys([[0, .09], [.15, .06], [.35, -.08], [.65, 0]]),
+        }, [effect("shockLines", { anchor: "floor" }), symbols("✦", "✧")], {
+            face: "spiral_eyes",
+            backFx: [effect("puddleMelt")],
+            events: [dust(9)],
+        }),
+        action("s_surprise", "惊喜", "❗", "full", {
+            offsetY: jump(9, 0, .42, .20), scaleY: keys([[0, .11], [.2, .07], [.5, -.07], [.8, 0]]),
+        }, [badge("！", "head")], {
+            face: "shock_face",
+            backFx: [effect("speedBurst")],
+            spriteHint: "surprised",
+        }),
+        action("s_tickle", "挠痒痒", "😆", "pat", {
+            skewX: sin(.03, 15), tilt: sin(.20, 15), offsetX: noise(.04, 20, 7), offsetY: abs(-.07, 15),
+        }, [symbols("哈", "嘻")], {
+            spriteFrames: [{ at: 0, sprite: "pat" }, { at: .25, sprite: "pass" }],
+            spriteLoop: .5,
+            face: "sparkle_blush",
+        }),
+        action("s_hold", "被抱住", "🤲", "dragging", {
+            offsetY: sum(-.10, sin(.03, 2.5)), scaleX: .04, scaleY: -.05, tilt: sin(.08, 2.5),
+        }, [effect("blush")], {
+            face: "heart_eyes",
+            auraColor: "#F7B9D0",
+            flying: true,
+        }),
+        action("s_stare", "盯着看", "👀", "thinking", {
+            scaleX: .10, scaleY: .10, offsetY: -.05, tilt: sin(.04, .9),
+        }, [symbols("👀", "…")], {
+            face: "glasses_glint",
+        }),
+        action("s_pat_shy", "摸摸害羞", "☺️", "pat", {
+            tilt: sum(.22, sin(.06, 5)), scaleY: -.08, pivotY: .90,
+        }, [rain("petals", 6, ["#F49AB8", "#FFC7DA"])], {
+            face: "heart_eyes",
+            spriteHint: "shy",
+        }),
+        action("s_pat_melt", "摸到融化", "🥰", "pat", {
+            offsetY: sum(-.04, sin(.025, 2)), tilt: sin(.08, 2),
+            scaleX: sin(.045, 2), scaleY: sin(.06, 2),
+        }, [effect("cloudPad"), rain("hearts", 10, ["#F49AB8", "#FFC7DA"])], {
+            face: "sparkle_blush",
+            auraColor: "#F49AB8",
+            backFx: [effect("puddleMelt")],
+        }),
+        action("s_chat_typing", "正在输入", "⌨️", "chat", {
+            tilt: sum(.10, sin(.05, 4)), offsetX: .04,
+        }, [effect("badge", { anchor: "head", texts: ["·", "··", "···"], cycle: .45 })]),
+        action("s_chat_answer", "正在回答", "💬", "chat", {
+            offsetY: abs(-.05, 10), scaleY: abs(.06, 10), tilt: sin(.09, 5),
+        }, [symbols("💬", "✦")], {
+            auraColor: "#6AD6FF",
+        }),
+        action("s_chat_error", "聊天出错", "😅", "error", {
+            tilt: decay(.24, 16, 2.2, 1.8), offsetX: decay(.05, 18, 2.2, 1.8),
+        }, [badge("网络开小差", "head", { color: "#E2556A" })], {
+            face: "sweat_face",
+            tint: "saturate(0.7)",
+        }),
+        action("s_focus_start", "开始专注", "🎯", "full", {
+            offsetY: jump(9, .08, .55, .16),
+        }, [badge("专注开工！", "head")], {
+            face: "headphones",
+            backFx: [effect("spotlight")],
+        }),
+        action("s_focus_loop", "专注中", "💻", "running", {
+            offsetY: abs(-.025, 10), tilt: sin(.035, 10),
+        }, [prop("laptop", "floor", { scale: 1.35 })], {
+            face: "headphones",
+            backFx: [effect("codeRain")],
+        }),
+        action("s_focus_sprint", "专注冲刺", "🔥", "running", {
+            offsetY: abs(-.06, 20), offsetX: sin(.04, 20),
+        }, [prop("clock", "side", { scale: 1.4 })], {
+            face: "angry_brow",
+            tint: "saturate(1.25)",
+            backFx: [effect("fireRing"), effect("speedBurst")],
+        }),
+        action("s_focus_paused", "专注暂停", "⏸", "thinking", {
+            tilt: -.14, offsetY: sin(-.02, 1.4),
+        }, [badge("等你回来 ⏸", "head")], {
+            backFx: [effect("pulseRing", { color: "#CBD8F3", scale: .8 })],
+        }),
+        action("s_short_break", "短暂休息", "☕", "stretch", {
+            scaleY: sin(.105, 2.2), tilt: sin(.16, 1.1),
+        }, [symbols("☕", "♪")], {
+            face: "headphones",
+            backFx: [effect("stageWave")],
+        }),
+        action("s_nap", "小睡片刻", "💤", "yawn", {
+            offsetY: sum(-.10, sin(.035, 1.0)), spin: sin(.12, .8), pivotY: .5,
+        }, [prop("pillow", "floor", { scale: 1.4 }), effect("zzz", { count: 2 })], {
+            face: "mask_sleep",
+            backFx: [effect("zenLotus", { color: "#CBD8F3" })],
+            flying: true,
+            spriteHint: "sleep",
+        }),
         action("s_session_done", "完成一轮", "🏅", "pass", {
-            offsetY: hop([{ start: .1, end: .6, rise: .12 }, { start: .8, end: 1.3, rise: .1 }], 2.4),
-        }, [rain("coin", 6)], { spriteHint: "happy", events: [sparks(2.4, [GOLD], 8)] }),
-        action("s_remind_water", "喝水提醒", "💧", "hum", { tilt: pos(.06, 2.5) }, [prop("cup", "mouth"), effect("bubbles")]),
-        action("s_remind_eye", "护眼提醒", "👀", "thinking", { offsetX: sin(.015, .8) }, [symbols("👀", "🌿")]),
-        action("s_remind_stretch", "伸展提醒", "🤸", "stretch", { scaleY: sin(.06, 1.6), tilt: sin(.04, .8) }, [symbols("1", "2")]),
-        action("s_bored", "等得无聊", "😐", "idle", { scaleY: -.02, tilt: sin(.03, .5) }, [badge("…")]),
-        action("s_sleepy", "犯困", "🥱", "yawn", { offsetY: sin(.012, .6) }, [effect("zzz", { count: 2 })], { spriteHint: "sleep" }),
-        action("s_asleep", "睡着了", "😴", "yawn", { scaleY: sin(.02, .5), offsetY: .015 }, [effect("zzz", { count: 3 }), prop("pillow", "floor")], { spriteHint: "sleep" }),
-        action("s_wake", "睡醒啦", "🌤️", "stretch", { scaleY: keys([[0, -.04], [.6, .06], [1.2, 0]]) }, [symbols("✦", "♪")]),
-        action("s_late_night", "深夜提醒", "🌙", "yawn", { tilt: sin(.03, .7) }, [prop("moon", "head"), badge("该睡啦", "side")]),
-        action("s_gift", "收到礼物", "🎁", "full", { offsetY: abs(-.03, 4) }, [prop("giftBox", "floor")]),
-        action("s_downloading", "下载中", "⬇️", "running", { tilt: sin(.015, 3) }, [effect("pulseRing", { anchor: "head" })]),
-        action("s_offline", "离线了", "📴", "error", { tilt: sin(.02, 2) }, [symbols("?", "…")]),
+            offsetY: hop([{ start: .1, end: .65, rise: .18 }, { start: .85, end: 1.45, rise: .16 }], 2.0), flip: square(1, 3.14),
+        }, [rain("coin", 10)], {
+            spriteFrames: [{ at: 0, sprite: "pass" }, { at: .7, sprite: "full" }],
+            spriteLoop: 2.0,
+            face: "crown",
+            auraColor: "#FFD872",
+            backFx: [effect("spotlight")],
+            events: [sparks(2.0, [GOLD, "#FF92C2"], 10)],
+            spriteHint: "happy",
+        }),
+        action("s_remind_water", "喝水提醒", "💧", "hum", {
+            tilt: pos(.22, 3.2), offsetY: pos(-.04, 3.2),
+        }, [prop("cup", "mouth", { scale: 1.5 }), effect("bubbles", { anchor: "mouth", count: 5 }), badge("喝口水💧", "head")], {
+            auraColor: "#6AD6FF",
+        }),
+        action("s_remind_eye", "护眼提醒", "👀", "thinking", {
+            flip: square(1, 1.2), offsetX: sin(.08, 1.2), tilt: sin(.10, 1.2),
+        }, [symbols("👀", "🌿")], {
+            auraColor: "#B9E6D3",
+            backFx: [effect("rainbowArch")],
+        }),
+        action("s_remind_stretch", "伸展提醒", "🤸", "stretch", {
+            scaleY: sin(.10, 3.5), skewX: sin(.03, 1.75), tilt: sin(.22, 1.75),
+        }, [symbols("1", "2"), badge("起来动动！", "head")], {
+            spriteFrames: [{ at: 0, sprite: "stretch" }, { at: .9, sprite: "full" }],
+            spriteLoop: 1.8,
+        }),
+        action("s_bored", "等得无聊", "😐", "idle", {
+            flip: square(1, 1.6), offsetX: sin(.15, 1.6), offsetY: abs(-.04, 6.4),
+        }, [symbols("…", "~")]),
+        action("s_sleepy", "犯困", "🥱", "yawn", {
+            tilt: sum(.14, sin(.09, 1.0)), scaleY: sin(.06, 1.0), offsetY: .04,
+        }, [effect("zzz", { count: 2 })], {
+            face: "sleep_eyes",
+            tint: "brightness(0.90)",
+            spriteHint: "sleep",
+        }),
+        action("s_asleep", "睡着了", "😴", "yawn", {
+            tilt: sum(.09, sin(.025, .9)), offsetY: sum(.05, sin(.022, .9)),
+        }, [prop("pillow", "floor", { scale: 1.5 }), effect("blanket"), effect("zzz", { count: 4 })], {
+            spriteFrames: [{ at: 0, sprite: "blink" }],
+            tint: "brightness(0.82) saturate(0.82)",
+            backFx: [effect("starfield")],
+            spriteHint: "sleep",
+        }),
+        action("s_wake", "睡醒啦", "🌤️", "yawn", {
+            scaleY: keys([[0, -.08], [.55, .11], [1.1, .05], [1.4, 0]]), offsetY: keys([[0, .06], [.55, -.10], [1.1, 0]]),
+        }, [symbols("☀️", "✦")], {
+            spriteFrames: [{ at: 0, sprite: "yawn" }, { at: .5, sprite: "stretch" }, { at: 1.0, sprite: "full" }],
+            spriteLoop: 0,
+            auraColor: "#FFE078",
+            backFx: [effect("spotlight")],
+        }),
+        action("s_late_night", "深夜提醒", "🌙", "yawn", {
+            offsetY: sum(-.06, sin(.02, 1.0)), tilt: sin(.12, 1.0),
+        }, [prop("lantern", "hand"), badge("早点睡哦", "head")], {
+            face: "mask_sleep",
+            tint: "brightness(0.82) saturate(0.85)",
+            backFx: [effect("starfield")],
+        }),
+        action("s_gift", "收到礼物", "🎁", "pass", {
+            offsetY: abs(-.11, 5.2), tilt: sin(.14, 5.2),
+        }, [prop("giftBox", "floor", { scale: 1.55 }), badge("新版本！", "head")], {
+            spriteFrames: [{ at: 0, sprite: "pass" }, { at: .5, sprite: "full" }],
+            spriteLoop: 1.2,
+            face: "star_eyes",
+            auraColor: "#FF92C2",
+            backFx: [effect("spotlight")],
+            events: [sparks(1.2, PRISM, 6)],
+        }),
+        action("s_downloading", "下载中", "⬇️", "running", {
+            offsetY: sum(-.06, sin(.03, 5)), scaleY: sin(.06, 5),
+        }, [badge("下载中…", "head")], {
+            backFx: [effect("codeRain"), effect("pulseRing", { anchor: "center" })],
+            flying: true,
+        }),
+        action("s_offline", "离线了", "📴", "error", {
+            scaleY: -.08, offsetY: .05, tilt: -.12,
+        }, [badge("已离线", "head")], {
+            face: "sweat_face",
+            tint: "saturate(0.45) brightness(0.88)",
+            backFx: [effect("stormCloud")],
+        }),
         action("s_enter", "闪亮登场", "✨", "pass", {
-            alpha: keys([[0, 0], [.4, 1]]), scaleY: keys([[0, -.2], [.4, .05], [.7, 0]]),
-        }, [effect("pulseRing")], { events: [sparks(9, null, 8)] }),
-        action("s_hello", "你好呀", "👋", "chat", { tilt: sin(.06, 6) }, [badge("Hi~")]),
+            alpha: keys([[0, 0], [.26, 1]]),
+            offsetY: hop([{ start: .02, end: .63, rise: .18 }, { start: .72, end: 1.25, rise: .10 }], 9),
+            flip: keys([[0, -1], [.20, -1], [.4, 1]]),
+        }, [effect("confetti", { count: 12, speed: 1.5 })], {
+            face: "star_eyes",
+            backFx: [effect("magicCircle")],
+            events: [sparks(9, null, 10)],
+        }),
+        action("s_hello", "你好呀", "👋", "chat", {
+            scaleX: .10, scaleY: .10, tilt: sin(.22, 6), offsetY: abs(-.07, 6),
+        }, [badge("Hi~ 欢迎回来", "head")], {
+            spriteFrames: [{ at: 0, sprite: "chat" }, { at: .4, sprite: "full" }],
+            spriteLoop: 1.2,
+            auraColor: "#FFE078",
+        }),
     ];
 
     const ids = (entries) => Object.freeze(entries.map(({ id }) => id));
@@ -223,11 +753,17 @@
 
     function register(entries, category, scope, tags) {
         const definitions = {};
-        for (const { id, label, icon, sprite, channels, fx, events, flying, spriteHint } of entries) {
+        for (const {
+            id, label, icon, sprite, channels, fx, events, flying,
+            backFx, face, tint, auraColor, spriteFrames, spriteLoop, spriteHint,
+        } of entries) {
             const motion = category === "mood" ? `m_${id}` : id;
             motions.defineMotion(motion, { channels, events, flying });
-            definitions[id] = { label, icon, sprite, motion, fx, category, scope, tags, weight: lowWeight.has(id) ? .4 : 1 };
-            if (spriteHint) definitions[id].spriteHint = spriteHint;
+            definitions[id] = {
+                label, icon, sprite, motion, fx, category, scope, tags,
+                weight: lowWeight.has(id) ? .4 : 1,
+                backFx, face, tint, auraColor, spriteFrames, spriteLoop, spriteHint,
+            };
         }
         art.registerActions(definitions);
     }

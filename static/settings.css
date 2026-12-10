@@ -526,3 +526,56 @@ button { cursor: pointer; }
 .update-notes summary { cursor: pointer; }
 .update-notes p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .update-error { color: var(--danger); overflow-wrap: anywhere; }
+.template-btn-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+.template-guide-box {
+    display: grid;
+    gap: 8px;
+    margin-bottom: 12px;
+    padding: 12px;
+    border-radius: 12px;
+    border: 1px solid var(--hairline);
+    background: color-mix(in oklab, var(--accent) 5%, var(--surface));
+}
+.template-guide-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    font-size: 13px;
+}
+.pose-slot-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+.pose-slot {
+    padding: 3px 8px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    color: var(--secondary);
+    background: var(--control);
+    border: 1px solid var(--hairline);
+}
+.pose-slot.required {
+    font-weight: 600;
+    color: var(--accent);
+    border-color: color-mix(in oklab, var(--accent) 45%, var(--hairline));
+}
+.template-json-preview {
+    margin: 0;
+    padding: 10px 12px;
+    max-height: 180px;
+    overflow: auto;
+    border-radius: 10px;
+    font-size: 11.5px;
+    line-height: 1.45;
+    background: var(--control);
+    border: 1px solid var(--hairline);
+    user-select: text;
+}

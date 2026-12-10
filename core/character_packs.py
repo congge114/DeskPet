@@ -6,9 +6,11 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 from tempfile import NamedTemporaryFile
 from typing import Any
 import zipfile
+import zlib
 
 BUILTIN_CHARACTER_IDS = frozenset({"codex", "gemini", "claude"})
 PACK_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{1,31}$")
@@ -359,20 +361,105 @@ class CharacterPackManager:
             "system_prompt": "你是住在桌面上的可爱小橘猫，语气温柔带一点懒洋洋的喵。",
             "mouth": {"x": 50, "y": 46},
             "sprites": {
-                "idle": "idle.webp",
-                "blink": "blink.webp",
+                "idle": "idle.png",
+                "blink": "blink.png",
+                "full": "full.png",
+                "pat": "pat.png",
+                "sleep": "sleep.png",
+            },
+            "optional_sprites": {
                 "chat": "chat.webp",
-                "full": "full.webp",
                 "pass": "pass.webp",
                 "degraded": "degraded.webp",
+                "error": "error.webp",
+                "thinking": "thinking.webp",
+                "running": "running.webp",
                 "dragging": "dragging.webp",
-                "pat": "pat.webp",
+                "stretch": "stretch.webp",
+                "yawn": "yawn.webp",
+                "hum": "hum.webp",
+                "edge_left_peek": "edge_left_peek.webp",
+                "edge_right_peek": "edge_right_peek.webp",
+                **{pose: f"{pose}.webp" for pose in OPTIONAL_SPRITE_POSES},
             },
-            "optional_sprites": {pose: f"{pose}.webp" for pose in OPTIONAL_SPRITE_POSES},
             "lines": {
-                "greeting": ["喵～今天也要开心工作哦！"],
+                "greeting": ["喵～今天也要开心工作哦！", "小橘猫已就位，累了随时摸摸我 ✨"],
                 "chatter": ["伸个懒腰继续晒太阳～", "记得喝口温水喵 💧"],
                 "pat": ["呼噜呼噜～再摸一下！"],
+                "pat_combo": ["连续摸头太舒服啦，要融化成猫饼了～"],
                 "interact": ["送你一根小鱼干 ✨"],
+                "full": ["元气满格喵！冲鸭 ✨"],
+                "degraded": ["喵呜……脑袋转不动了……"],
+                "edge": ["我先去屏幕边趴着晒太阳啦～"],
             },
         }
+
+    @staticmethod
+    def _sample_cat_png(variant: str = "idle") -> bytes:
+        w = h = 96
+        rows = bytearray()
+        for y in range(h):
+            rows.append(0)
+            for x in range(w):
+                dx, dy = (x - 48) / 28.0, (y - 54) / 25.0
+                in_head = (dx * dx + dy * dy) <= 1.0
+                in_left_ear = 20 <= x <= 38 and 18 <= y <= 40 and (x - 20) >= (38 - y) * 0.45 and (38 - x) >= (y - 18) * 0.2
+                in_right_ear = 58 <= x <= 76 and 18 <= y <= 40 and (76 - x) >= (38 - y) * 0.45 and (x - 58) >= (y - 18) * 0.2
+                if not (in_head or in_left_ear or in_right_ear):
+                    rows.extend((0, 0, 0, 0))
+                    continue
+                r, g, b, a = (252, 186, 104, 255)
+                if (dx * dx + dy * dy) > 0.86 and in_head:
+                    r, g, b = (212, 134, 56)
+                if ((x - 29) ** 2 + (y - 58) ** 2 <= 25) or ((x - 67) ** 2 + (y - 58) ** 2 <= 25):
+                    r, g, b = (247, 146, 168) if variant in ("pat", "full") else (248, 162, 152)
+                for ex in (36, 60):
+                    if variant in ("blink", "sleep", "pat"):
+                        if abs(x - ex) <= 5 and abs(y - (50 + ((x - ex) ** 2) // 12)) <= 1:
+                            r, g, b = (78, 52, 42)
+                    elif variant == "full":
+                        if abs(x - ex) <= 5 and abs(y - (50 - ((x - ex) ** 2) // 12)) <= 1:
+                            r, g, b = (78, 52, 42)
+                    else:
+                        if (x - ex) ** 2 + (y - 50) ** 2 <= 14:
+                            r, g, b = (255, 255, 255) if (x - ex + 1) ** 2 + (y - 49) ** 2 <= 3 else (72, 48, 38)
+                if 44 <= x <= 52 and abs(y - (58 + abs(abs(x - 48) - 2))) <= 1:
+                    r, g, b = (110, 66, 52)
+                rows.extend((r, g, b, a))
+
+        def chunk(tag: bytes, payload: bytes) -> bytes:
+            return struct.pack(">I", len(payload)) + tag + payload + struct.pack(">I", zlib.crc32(tag + payload) & 0xFFFFFFFF)
+
+        ihdr = struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)
+        return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(bytes(rows), 9)) + chunk(b"IEND", b"")
+
+    @classmethod
+    def template_readme(cls) -> str:
+        return (
+            "# DeskPet 自定义角色包导入模板\n\n"
+            "本压缩包是一个**可直接导入测试**的完整角色包模板。\n"
+            "你可以直接用自己的透明底 PNG / WebP 立绘替换里面的图片，修改 `manifest.json` 后重新压缩为 `.zip`，"
+            "在 DeskPet「设置 → AI 与角色包 → 导入 .zip 角色包」一键导入。\n\n"
+            "## 1. 立绘规格要求\n"
+            "- 格式：透明底 `.png` 或 `.webp`（单张 ≤ 4MB，推荐正方形 `384×384` 或 `512×512`，角色脚底对齐画布底部附近）\n"
+            "- 注意：请避开纯红透明色键 `RGB(255, 0, 0)`（Windows 桌面透明层保留色，可用 `#E2556A` 等柔和红替代）\n"
+            "- 最少只需保留 **1 张 `idle.png`（或 `idle.webp`）** 即可正常运行全部 60fps 物理动画与通用动作！\n\n"
+            "## 2. 支持的立绘文件名对照（未提供的会自动回退到 `idle`）\n"
+            "- **必选基础**：`idle`（日常待机）\n"
+            "- **推荐补充**：`blink`（闭眼眨眼）、`full`（元气满格）、`pat`（摸头害羞）、`degraded`（迷糊发呆）、`chat`（聊天倾听）\n"
+            "- **进阶动作**：`pass`、`error`、`thinking`、`running`、`dragging`、`stretch`、`yawn`、`hum`、`edge_left` / `edge_left_peek` / `edge_right` / `edge_right_peek`\n"
+            "- **情绪扩展**：`sleep`（熟睡）、`happy`（开心）、`sad`（低落）、`surprised`（惊喜/吓一跳）、`angry`（生气）、`shy`（害羞）\n\n"
+            "## 3. 打包方式\n"
+            "- 支持将 `manifest.json` 与图片直接放在 `.zip` 根目录，或放在单层文件夹内压缩。\n"
+        )
+
+    @classmethod
+    def build_template_zip(cls) -> bytes:
+        buf = io.BytesIO()
+        manifest_bytes = (json.dumps(cls.template_manifest(), ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("my_cat_template/manifest.json", manifest_bytes)
+            zf.writestr("my_cat_template/README-角色包制作说明.md", cls.template_readme().encode("utf-8"))
+            for pose in ("idle", "blink", "full", "pat", "sleep"):
+                zf.writestr(f"my_cat_template/{pose}.png", cls._sample_cat_png(pose))
+        return buf.getvalue()

@@ -145,3 +145,25 @@ def test_catalog_ui_bindings() -> None:
     assert "moodGroups" in companion
     assert "stateActions" in settings
     assert "catalogStatsText" in settings
+    assert "downloadPackTemplate" in settings
+
+
+def test_builtin_template_zip_can_be_downloaded_and_imported_directly(client: TestClient) -> None:
+    tpl_resp = client.get("/api/characters/template.zip")
+    assert tpl_resp.status_code == 200
+    assert tpl_resp.headers["content-type"] == "application/zip"
+    with zipfile.ZipFile(io.BytesIO(tpl_resp.content)) as zf:
+        names = set(zf.namelist())
+        assert "my_cat_template/manifest.json" in names
+        assert "my_cat_template/README-角色包制作说明.md" in names
+        assert "my_cat_template/idle.png" in names
+        assert "my_cat_template/sleep.png" in names
+
+    import_resp = client.post(
+        "/api/characters/import",
+        files={"file": ("deskpet-character-template.zip", tpl_resp.content, "application/zip")},
+    )
+    assert import_resp.status_code == 201
+    data = import_resp.json()
+    assert data["id"] == "my_cat"
+    assert set(data["sprite_urls"]) >= {"idle", "blink", "full", "pat", "sleep"}

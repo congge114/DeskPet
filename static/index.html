@@ -572,7 +572,36 @@
                         <h2>🎨 自定义角色包工坊</h2>
                         <span class="hint">最少只需 1 张透明底 PNG / WebP 即可拥有 60fps 物理动画</span>
                     </div>
-                    <a class="btn btn-ghost btn-sm" href="/api/characters/template" download="manifest.json">下载模板 JSON</a>
+                    <div class="template-btn-row">
+                        <button type="button" class="btn btn-primary btn-sm" :disabled="templateBusy"
+                                @click="downloadPackTemplate('zip')"
+                                x-text="templateBusy ? '导出中…' : '📦 导出 .zip 导入模板包'"></button>
+                        <button type="button" class="btn btn-ghost btn-sm"
+                                @click="showTemplateGuide = !showTemplateGuide"
+                                :aria-expanded="showTemplateGuide"
+                                x-text="showTemplateGuide ? '收起模板说明' : '📖 模板规范与 JSON'"></button>
+                    </div>
+                </div>
+
+                <div class="template-guide-box" x-show="showTemplateGuide">
+                    <div class="template-guide-head">
+                        <strong>角色包 `.zip` 目录结构与立绘命名模板</strong>
+                        <div class="template-btn-row">
+                            <button type="button" class="btn btn-ghost btn-sm" @click="copyTemplateManifest()">复制 manifest.json</button>
+                            <button type="button" class="btn btn-ghost btn-sm" @click="downloadPackTemplate('json')">导出 manifest.json</button>
+                        </div>
+                    </div>
+                    <p class="hint">导出 `.zip` 模板包后解压，用你的透明底 PNG / WebP（推荐 384×384，避开纯红 RGB 255,0,0）替换图片，再压缩成 `.zip` 即可导入；模板包本身也可直接导入试玩示例「橘猫酱」。</p>
+                    <div class="pose-slot-list">
+                        <span class="pose-slot required">idle.*（必选主立绘）</span>
+                        <span class="pose-slot">blink.*（闭眼眨眼）</span>
+                        <span class="pose-slot">full.*（元气满格）</span>
+                        <span class="pose-slot">pat.*（摸头表情）</span>
+                        <span class="pose-slot">degraded.*（迷糊发呆）</span>
+                        <span class="pose-slot">chat.* / pass.* / error.* / thinking.* / running.* / dragging.* / stretch.* / yawn.* / hum.*</span>
+                        <span class="pose-slot">sleep.* / happy.* / sad.* / surprised.* / angry.* / shy.*（情绪扩展，缺省自动回退）</span>
+                    </div>
+                    <pre class="template-json-preview" x-text="templateManifestText"></pre>
                 </div>
 
                 <form class="form-stack" @submit.prevent="createCustomCharacter()">

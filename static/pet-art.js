@@ -437,7 +437,18 @@
         let count = 0;
         for (const [id, def] of Object.entries(defs)) {
             if (!PET_SPRITE_POSES.includes(def?.sprite) || typeof def.motion !== "string") continue;
-            const action = { category: "shared", scope: "shared", tags: ["idle"], weight: 1, fx: null, ...def, id };
+            const spriteFrames = Array.isArray(def.spriteFrames) ? def.spriteFrames
+                .filter((frame) => Number.isFinite(frame?.at) && (frame.sprite === "blink" || PET_SPRITE_POSES.includes(frame.sprite)))
+                .map(({ at, sprite }) => ({ at, sprite }))
+                .sort((a, b) => a.at - b.at) : null;
+            const action = {
+                category: "shared", scope: "shared", tags: ["idle"], weight: 1, fx: null, ...def, id,
+                backFx: Array.isArray(def.backFx) ? def.backFx : null,
+                face: typeof def.face === "string" || (def.face && typeof def.face === "object") ? def.face : null,
+                tint: typeof def.tint === "string" ? def.tint : null,
+                auraColor: typeof def.auraColor === "string" ? def.auraColor : null,
+                spriteFrames, spriteLoop: Number.isFinite(def.spriteLoop) ? def.spriteLoop : 0,
+            };
             Object.defineProperty(PET_ACTIONS, id, { value: action, enumerable: true, writable: true, configurable: true });
             Object.defineProperty(PET_MOTIONS, id, { value: def.motion, enumerable: true, writable: true, configurable: true });
             count++;
@@ -454,6 +465,18 @@
         return Array.isArray(fx) ? fx : null;
     }
 
+    function getActionBackFx(id) {
+        const backFx = getAction(id)?.backFx;
+        return Array.isArray(backFx) ? backFx : null;
+    }
+
+    function getActionVisual(id) {
+        const action = getAction(id);
+        if (!action) return null;
+        const { face = null, tint = null, auraColor = null, spriteFrames = null, spriteLoop = 0 } = action;
+        return { face, tint, auraColor, spriteFrames, spriteLoop };
+    }
+
     function listActions({ scope, category } = {}) {
         return Object.values(PET_ACTIONS).filter((action) =>
             (scope === undefined || action.scope === scope) && (category === undefined || action.category === category));
@@ -466,6 +489,19 @@
         if (pose === "walk" || pose === "edge_top" || pose === "edge_top_peek"
             || pose === "edge_bottom" || pose === "edge_bottom_peek") return "idle";
         return PET_SPRITE_POSES.includes(pose) ? pose : "idle";
+    }
+
+    function resolveActionSprite(pose, poseTime = 0) {
+        const action = getAction(pose);
+        if (!action?.spriteFrames?.length) return resolveSpritePose(pose);
+        const { spriteFrames, spriteLoop } = action;
+        const tt = spriteLoop > 0 ? ((poseTime % spriteLoop) + spriteLoop) % spriteLoop : poseTime;
+        let sprite = spriteFrames[0].sprite;
+        for (const frame of spriteFrames) {
+            if (frame.at > tt) break;
+            sprite = frame.sprite;
+        }
+        return sprite;
     }
 
     function hasLinePool(characterId, kind) {
@@ -661,11 +697,14 @@
         registerActions,
         getAction,
         getActionFx,
+        getActionBackFx,
+        getActionVisual,
         listActions,
         PET_MOOD_PRESETS,
         petId,
         registerCustomCharacters,
         resolveSpritePose,
+        resolveActionSprite,
         hasLinePool,
         buildSpeechLine,
         SPRITE_HINTS,

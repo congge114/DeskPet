@@ -29,6 +29,7 @@
     const normalize = (value) => clamp(Number(value) || 0, -1, 1);
     const channelDefaults = {
         scaleX: 1, scaleY: 1, offsetX: 0, offsetY: 0, tilt: 0, flipX: 1, alpha: 1,
+        spin: 0, skewX: 0, pivotY: 1,
         headLag: 0, tailLag: 0, pointerX: 0, pointerY: 0, auraAlpha: 0, shadowScale: 1, edgeReveal: 0.54, edgeSlide: 0.16,
     };
 
@@ -148,7 +149,7 @@
 
     function spriteLayout({
         size, scaleX = 1, scaleY = 1, time = 0, pointerX = 0, pointerY = 0,
-        headLag = 0, wave = 1, edgeSide = "right", edgeWeight = 0, lean = 0,
+        headLag = 0, wave = 1, edgeSide = "right", edgeWeight = 0, lean = 0, extraSkewX = 0,
     }) {
         const breath = Math.sin(time * 2.1);
         const width = size * scaleX * (1 + .008 * breath * wave + lean * .65);
@@ -156,7 +157,8 @@
         const shift = (3.0 * pointerX + headLag * 12) * (1 - edgeWeight);
         const lift = (pointerY * 1.4 + breath * wave * 1.1) * (1 - edgeWeight);
         const left = lerp((size - width) * .5 + shift, edgeSide === "left" ? 0 : size - width, edgeWeight);
-        const skewX = clamp(-(pointerX * .022 + headLag * .12) * (1 - edgeWeight), -.075, .075);
+        const baseSkew = clamp(-(pointerX * .022 + headLag * .12) * (1 - edgeWeight), -.075, .075);
+        const skewX = clamp(baseSkew + extraSkewX * (1 - edgeWeight), -.45, .45);
         return { left, top: lift, width, height, skewX };
     }
 
@@ -677,6 +679,9 @@
                 && previous.edgeSide && previous.edgeSide === next.edgeSide && !restart,
             );
             if (changed && !sameEdgePeek) {
+                const turn = 2 * Math.PI;
+                const spin = this.rig.spin.value;
+                this.rig.spin.value = ((spin + Math.PI) % turn + turn) % turn - Math.PI;
                 this.dust.length = 0;
                 if (previous && !this.reducedMotion && !this.paused) {
                     const from = this.transition ? this.captureSprite() : this.image;
@@ -779,6 +784,7 @@
             const { motion, pose, walkFacing, speaking, edgeSide } = this.state;
             const t = this.poseTime;
             let squashWidth = 0;
+            let extraScaleX = 0;
             const sampled = this.getPointer?.();
             const targets = {
                 ...channelDefaults,
@@ -805,6 +811,13 @@
                 targets.tilt += lib.targets.tilt ?? 0;
                 targets.scaleY += lib.targets.scaleY ?? 0;
                 targets.alpha = lib.targets.alpha ?? targets.alpha;
+                extraScaleX = lib.targets.scaleX ?? 0;
+                targets.spin = lib.targets.spin ?? 0;
+                targets.skewX = lib.targets.skewX ?? 0;
+                targets.pivotY = lib.targets.pivotY ?? 1;
+                if (lib.targets.flip !== undefined) targets.flipX = lib.targets.flip;
+                const vis = art.getActionVisual?.(pose);
+                if (vis?.auraColor) targets.auraAlpha = Math.max(targets.auraAlpha, .68);
                 squashWidth = Math.max(squashWidth, lib.targets.squash || 0);
                 for (const ev of lib.events) {
                     if (ev.type === "sparks") {
@@ -959,7 +972,9 @@
             }
             if (speaking) targets.scaleY += .016 * Math.sin(t * 15);
             else if (pose !== "idle" || edgeSide) targets.scaleY += .006 * Math.sin(this.time * 2.1);
-            targets.scaleX = 1 / Math.sqrt(targets.scaleY);
+            const safeScaleY = clamp(targets.scaleY, .45, 1.75);
+            targets.scaleY = safeScaleY;
+            targets.scaleX = clamp(1 / Math.sqrt(safeScaleY) + extraScaleX, .28, 1.65);
             if (squashWidth > 0) targets.scaleX = Math.max(1 + squashWidth, targets.scaleX);
             if (this.hovering && !this.state.edgeSide && pose !== "dragging") {
                 targets.scaleY += .016;
@@ -970,6 +985,10 @@
             if (hasTail) targets.tailLag = this.rig.tilt.value;
             targets.shadowScale = clamp(1 + 2.3 * targets.offsetY, .48, 1.15);
             for (const key of Object.keys(channelDefaults)) {
+                if (key === "spin" && lib?.targets.spin !== undefined) {
+                    this.rig.spin = { value: targets.spin, velocity: 0 };
+                    continue;
+                }
                 if (key === "tailLag") {
                     if (hasTail) {
                         this.rig.tailLag = springStep(this.rig.tailLag, targets.tailLag,
@@ -979,8 +998,9 @@
                 }
                 const lag = ["headLag", "tilt", "pointerX", "pointerY"].includes(key);
                 const peekSpring = key === "edgeReveal" || key === "edgeSlide";
-                const stiffness = key === "offsetY" && motion === "jump-twice" ? 1700 : peekSpring ? 240 : lag ? 175 : 760;
-                const dampingFactor = peekSpring ? 1.52 : lag ? 1.55 : 2;
+                const cardFlip = key === "flipX" && lib?.targets.flip !== undefined;
+                const stiffness = cardFlip ? 1100 : key === "offsetY" && motion === "jump-twice" ? 1700 : peekSpring ? 240 : lag ? 175 : 760;
+                const dampingFactor = cardFlip ? 1.6 : peekSpring ? 1.52 : lag ? 1.55 : 2;
                 this.rig[key] = springStep(this.rig[key], targets[key], stiffness, Math.sqrt(stiffness) * dampingFactor, dt);
             }
             for (const puff of this.dust) puff.age += dt;
@@ -1046,6 +1066,7 @@
             if (!this.image) return;
             const { characterId, pose } = this.state;
             const character = art.PET_CHARACTERS[characterId];
+            const visual = art.getActionVisual?.(pose);
 
             const anchor = this.edgeAnchor();
             const edgeSide = anchor < 0 ? "left" : "right";
@@ -1068,7 +1089,7 @@
             const flip = lerp(channel("flipX"), 1, edgeWeight);
             const params = {
                 size, scaleX, scaleY, time, pointerX: channel("pointerX"), pointerY: channel("pointerY"),
-                headLag: channel("headLag"), edgeSide, edgeWeight,
+                headLag: channel("headLag"), edgeSide, edgeWeight, extraSkewX: channel("skewX"),
                 wave: this.reducedMotion || (pose === "idle" && !this.state.edgeSide) ? 0 : 1,
                 lean: 0,
                 flying: ["float", "jump-twice", "levitate", "spin", "magic"].includes(this.state.motion)
@@ -1078,7 +1099,7 @@
             const aura = channel("auraAlpha");
             if (anyEdgeWeight < 1 && aura > .01) {
                 const halo = ctx.createRadialGradient(center, base - size * .52, 4, center, base - size * .52, size * .55);
-                halo.addColorStop(0, this.state.pose === "full" ? "#FFD76FBA" : "#ABAEF47A");
+                halo.addColorStop(0, visual?.auraColor ? `${visual.auraColor}A6` : pose === "full" ? "#FFD76FBA" : "#ABAEF47A");
                 halo.addColorStop(1, "#D6D8F700");
                 ctx.globalAlpha = aura * (1 - anyEdgeWeight);
                 ctx.fillStyle = halo;
@@ -1088,6 +1109,23 @@
             ctx.globalAlpha = 1 - anyEdgeWeight;
             ellipse(ctx, center, floor, size * .27 * channel("shadowScale"), size * .027, "#14162336");
             ctx.globalAlpha = 1;
+
+            const backFx = anyEdgeWeight < 1 && fxLib && art.getActionBackFx?.(pose);
+            const face = anyEdgeWeight < .5 && fxLib?.drawFace && visual?.face;
+            let visualEnv;
+            if (backFx || face) {
+                const fade = this.transition
+                    ? computeTransitionBlend(this.transition.elapsed, TRANSITION_SECONDS, this.reducedMotion) : 1;
+                const t = this.reducedMotion ? 0 : this.poseTime;
+                const starY = base - size * (pose === "degraded" && character.degradedMouth ? .58 : .68);
+                visualEnv = { w, size, center, starY, floor, t, time, fade, reducedMotion: this.reducedMotion, accent: character.accent };
+            }
+            if (backFx) {
+                fxLib.drawFxList(ctx, backFx, {
+                    ...visualEnv, mouth: { x: center, y: base - size * .5 },
+                    drawGhost: (dx, alpha) => this.drawActionGhost(dx, alpha, center, base, size, visualEnv.fade),
+                });
+            }
 
             let pivotX = center, pivotY = base, rotation = tilt, localY = -standY, spriteFlip = flip;
             if (vWeight > .001) {
@@ -1117,14 +1155,23 @@
                 ctx.fillStyle = shadow;
                 ctx.fillRect(w * .2, top ? 0 : h - 7, w * .6, 7);
                 ctx.globalAlpha = 1;
+            } else {
+                const pyRatio = clamp(channel("pivotY"), 0, 1);
+                const pyOff = (1 - pyRatio) * standY;
+                pivotY = base - pyOff;
+                localY = -standY + pyOff;
+                rotation = tilt + channel("spin") * (1 - edgeWeight);
             }
 
+            const safeFlip = Math.abs(spriteFlip) < .05 ? (spriteFlip < 0 ? -.05 : .05) : spriteFlip;
+            const hasTint = visual?.tint && "filter" in ctx;
             ctx.save();
             ctx.translate(pivotX, pivotY);
             ctx.rotate(rotation);
-            ctx.scale(spriteFlip, 1);
+            ctx.scale(safeFlip, 1);
             ctx.translate(-params.size * .5, localY);
             ctx.globalAlpha = channel("alpha");
+            if (hasTint) ctx.filter = visual.tint;
             const tail = character.tailSprite && loadImage(character.tailSprite).image;
             if (tail) {
                 ctx.save();
@@ -1135,6 +1182,17 @@
                 ctx.restore();
             }
             let sprite = this.currentSprite();
+            if (visual?.spriteFrames?.length && !this.transition) {
+                const framePose = this.reducedMotion ? visual.spriteFrames[0].sprite : art.resolveActionSprite(pose, this.poseTime);
+                const frameSprite = spriteFor(characterId, framePose);
+                if (frameSprite.image) sprite = frameSprite.image;
+                else if (this.reducedMotion) {
+                    const state = this.state;
+                    frameSprite.ready.then((image) => {
+                        if (image && this.state === state && this.reducedMotion) this.invalidate();
+                    });
+                }
+            }
             const feedback = this.clickFeedback;
             if (feedback && feedback.pose && !this.reducedMotion) {
                 const feedbackUrl = art.getPetSpriteUrl
@@ -1154,6 +1212,7 @@
             }
             drawDeformedSprite(ctx, sprite, params);
             ctx.restore();
+            if (hasTint) ctx.filter = "none";
             ctx.globalAlpha = 1;
 
             const layout = spriteLayout(params);
@@ -1161,7 +1220,7 @@
                 const rawX = layout.left + layout.width * px / 100;
                 const rawY = layout.top + layout.height * py / 100;
                 const skewedX = rawX + layout.skewX * (rawY - (layout.top + layout.height));
-                const lx = (skewedX - params.size * .5) * spriteFlip;
+                const lx = (skewedX - params.size * .5) * safeFlip;
                 const ly = rawY + localY;
                 return {
                     x: pivotX + Math.cos(rotation) * lx - Math.sin(rotation) * ly,
@@ -1171,7 +1230,39 @@
             };
             const mouthSpec = this.state.pose === "degraded" && character.degradedMouth ? character.degradedMouth : character.mouth;
             const mouth = projectPoint(mouthSpec.x, mouthSpec.y);
+            if (face) {
+                const eyes = character.derpEyes ?? { left: { x: 39, y: 40 }, right: { x: 59, y: 40 } };
+                const { x: lx, y: ly } = eyes.left;
+                const { x: rx, y: ry } = eyes.right;
+                const leftEye = projectPoint(lx, ly);
+                const rightEye = projectPoint(rx, ry);
+                const faceRig = {
+                    leftEye, rightEye, mouth,
+                    center: { x: (leftEye.x + rightEye.x) / 2, y: (leftEye.y + rightEye.y) / 2 },
+                    forehead: projectPoint((lx + rx) / 2, (ly + ry) / 2 - 11),
+                    headTop: projectPoint((lx + rx) / 2, (ly + ry) / 2 - 22),
+                    leftCheek: projectPoint(lx - 4, ly + 9),
+                    rightCheek: projectPoint(rx + 4, ry + 9),
+                    eyeSpan: Math.hypot(rightEye.x - leftEye.x, rightEye.y - leftEye.y),
+                    angle: rotation, flipSign: safeFlip < 0 ? -1 : 1, skin: eyes.skin || "#FDF5F2",
+                };
+                const faceFade = visualEnv.fade * channel("alpha") * smooth((Math.abs(safeFlip) - .15) / .25);
+                if (faceFade > .01) fxLib.drawFace(ctx, face, { ...visualEnv, fade: faceFade, mouth, face: faceRig });
+            }
             this.drawEffects({ w, size, center, base, floor, time, mouth, character, projectPoint });
+        }
+
+        drawActionGhost(dx, alpha, center, base, size, fade) {
+            if (!this.image) return;
+            const { ctx } = this;
+            ctx.save();
+            try {
+                ctx.globalAlpha = alpha * fade;
+                ctx.translate(center + (dx - .5) * size, base - size * (372 / SIZE));
+                drawDeformedSprite(ctx, this.image, { size });
+            } finally {
+                ctx.restore();
+            }
         }
 
         drawEffects({ w, size, center, base, floor, time, mouth, character, projectPoint }) {
@@ -1198,17 +1289,7 @@
                 fxLib.drawFxList(ctx, actionFx, {
                     w, size, center, starY, floor, mouth, t, time, fade,
                     reducedMotion: this.reducedMotion, accent: character.accent,
-                    drawGhost: (dx, alpha) => {
-                        if (!this.image) return;
-                        ctx.save();
-                        try {
-                            ctx.globalAlpha = alpha * fade;
-                            ctx.translate(center + (dx - .5) * size, base - size * (372 / SIZE));
-                            drawDeformedSprite(ctx, this.image, { size });
-                        } finally {
-                            ctx.restore();
-                        }
-                    },
+                    drawGhost: (dx, alpha) => this.drawActionGhost(dx, alpha, center, base, size, fade),
                 });
             } else if (pose === "full") {
                 drawFist(ctx, Math.min(w - size * .12, center + size * .33), starY + size * .18, size * .102, time);

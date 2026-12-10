@@ -418,6 +418,16 @@ async def character_template() -> Response:
     )
 
 
+@router.get("/characters/template.zip")
+async def character_template_zip() -> Response:
+    payload = await asyncio.to_thread(CharacterPackManager.build_template_zip)
+    return Response(
+        payload,
+        media_type="application/zip",
+        headers={"Content-Disposition": 'attachment; filename="deskpet-character-template.zip"'},
+    )
+
+
 @router.post("/characters/create", status_code=201)
 async def create_character_pack(
     request: Request,

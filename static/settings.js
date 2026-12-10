@@ -32,7 +32,7 @@
             let onReducedMotionChange = null;
 
             return {
-                appVersion: "1.3.0",
+                appVersion: "1.3.1",
                 activeTab: "characters",
                 desktopMode: false,
                 isWindows: /win/i.test(globalThis.navigator?.platform || globalThis.navigator?.userAgent || ""),
@@ -48,8 +48,11 @@
                 testingAi: false,
                 aiTestResult: "",
                 packBusy: false,
+                templateBusy: false,
+                showTemplateGuide: false,
+                templateManifestText: "",
                 updateState: {
-                    current_version: "1.3.0",
+                    current_version: "1.3.1",
                     state: "idle",
                     update_available: false,
                     can_self_update: false,
@@ -309,15 +312,17 @@
 
                 async loadInitial() {
                     try {
-                        const [health, packsData, cfg, pomo, rem, update] = await Promise.all([
+                        const [health, packsData, cfg, pomo, rem, update, tpl] = await Promise.all([
                             request("/api/health"),
                             request("/api/characters"),
                             request("/api/config"),
                             request("/api/pomodoro/status"),
                             request("/api/reminders/status"),
                             request("/api/update/status"),
+                            request("/api/characters/template").catch(() => null),
                         ]);
                         if (stopped) return;
+                        if (tpl) this.templateManifestText = JSON.stringify(tpl, null, 2);
                         if (health?.version) this.appVersion = health.version;
                         this.applyCustomPacks(packsData?.custom_packs || []);
                         this.config = { ...this.config, ...cfg };
@@ -591,6 +596,52 @@
                     } finally {
                         event.target.value = "";
                         this.packBusy = false;
+                    }
+                },
+                async downloadPackTemplate(kind = "zip") {
+                    this.errorMessage = "";
+                    this.templateBusy = true;
+                    try {
+                        if (window.pywebview?.api?.save_character_template) {
+                            const saved = await nativeCall("save_character_template", kind);
+                            if (saved?.cancelled) return;
+                            if (saved?.ok && saved.path) {
+                                this.flashStatus(`已导出模板至 ${saved.path}`, 5200);
+                                return;
+                            }
+                        }
+                        const url = kind === "json" ? "/api/characters/template" : "/api/characters/template.zip";
+                        const filename = kind === "json" ? "manifest.json" : "deskpet-character-template.zip";
+                        const response = await fetch(url);
+                        if (!response.ok) throw new Error(`请求失败（${response.status}）`);
+                        const blob = await response.blob();
+                        const objectUrl = URL.createObjectURL(blob);
+                        const link = document.createElement("a");
+                        link.href = objectUrl;
+                        link.download = filename;
+                        document.body.appendChild(link);
+                        link.click();
+                        link.remove();
+                        setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+                        this.flashStatus(`已开始下载 ${filename}`);
+                    } catch (error) {
+                        this.errorMessage = `导出模板失败 · ${error.message}`;
+                    } finally {
+                        this.templateBusy = false;
+                    }
+                },
+                async copyTemplateManifest() {
+                    this.errorMessage = "";
+                    try {
+                        if (!this.templateManifestText) {
+                            const tpl = await request("/api/characters/template");
+                            this.templateManifestText = JSON.stringify(tpl, null, 2);
+                        }
+                        await navigator.clipboard.writeText(this.templateManifestText);
+                        this.flashStatus("已复制 manifest.json 模板到剪贴板");
+                    } catch (error) {
+                        this.showTemplateGuide = true;
+                        this.errorMessage = `复制失败，请在下方面板手动复制 · ${error.message}`;
                     }
                 },
                 async deleteCharacterPack(packId) {

@@ -1523,6 +1523,49 @@ class SettingsWindowJsApi:
     def quit_app(self) -> dict[str, Any]:
         return self._controller.quit_app()
 
+    def save_character_template(self, kind: str = "zip") -> dict[str, Any]:
+        from core.character_packs import CharacterPackManager
+
+        is_zip = kind != "json"
+        default_name = "deskpet-character-template.zip" if is_zip else "manifest.json"
+        payload = (
+            CharacterPackManager.build_template_zip()
+            if is_zip
+            else (json.dumps(CharacterPackManager.template_manifest(), ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        )
+        downloads = Path.home() / "Downloads"
+        directory = str(downloads if downloads.is_dir() else Path.home())
+        win = self._controller.settings_window
+        webview = self._controller._webview
+        dest: Path | None = None
+        if win is not None and hasattr(win, "create_file_dialog"):
+            dialog_mode = getattr(getattr(webview, "FileDialog", None), "SAVE", getattr(webview, "SAVE_DIALOG", 30))
+            file_types = ("ZIP 角色包模板 (*.zip)",) if is_zip else ("JSON 清单 (*.json)",)
+            try:
+                chosen = win.create_file_dialog(
+                    dialog_mode, directory=directory, save_filename=default_name, file_types=file_types,
+                )
+                if not chosen:
+                    return {"ok": False, "cancelled": True}
+                selected = chosen[0] if isinstance(chosen, (list, tuple)) else chosen
+                if not selected:
+                    return {"ok": False, "cancelled": True}
+                dest = Path(str(selected))
+            except Exception:
+                logger.debug("Native save dialog unavailable, falling back to Downloads", exc_info=True)
+        if dest is None:
+            base_dir = downloads if downloads.is_dir() else Path.home()
+            candidate = base_dir / default_name
+            stem, suffix = candidate.stem, candidate.suffix
+            idx = 1
+            while candidate.exists():
+                candidate = base_dir / f"{stem}-{idx}{suffix}"
+                idx += 1
+            dest = candidate
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(payload)
+        return {"ok": True, "path": str(dest)}
+
 
 class CompanionWindowJsApi(SettingsWindowJsApi):
     def log_companion_event(self, event: str, detail: Any = None) -> None:
