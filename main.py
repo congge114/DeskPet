@@ -55,6 +55,23 @@ def _server_url(host: str, port: int) -> str:
     return f"http://{authority}:{port}"
 
 
+def _format_listening_message(host: str, requested_port: int, actual_port: int) -> str:
+    url = _server_url(host, actual_port)
+    if requested_port > 0 and actual_port != requested_port:
+        return (
+            f"DeskPet port {requested_port} is in use; fell back to port {actual_port}. "
+            f"Listening at {url} (requested port: {requested_port}, actual port: {actual_port})"
+        )
+    return f"DeskPet listening at {url} (requested port: {requested_port}, actual port: {actual_port})"
+
+
+def _emit_listening_address(host: str, requested_port: int, actual_port: int) -> str:
+    message = _format_listening_message(host, requested_port, actual_port)
+    if sys.stdout is not None:
+        print(message, flush=True)
+    return message
+
+
 def _create_server(host: str, port: int, app: Any | None = None) -> uvicorn.Server:
     logging_options = {"log_config": None} if sys.stdout is None or sys.stderr is None else {}
     config = uvicorn.Config(
@@ -243,15 +260,29 @@ def main(argv: list[str] | None = None) -> None:
             print(f"{message}\nOpening the default browser instead.", file=sys.stderr)
             args.mode = "browser"
 
-    with _bind_listener(args.host, args.port) as listener:
-        if webview is not None:
-            _serve_desktop(listener, args.host, webview, open_settings=args.settings)
-        else:
-            _set_windows_loop_policy()
-            try:
-                asyncio.run(_serve(listener, args.host, args.mode == "browser", open_settings=args.settings))
-            except KeyboardInterrupt:
-                pass
+    try:
+        listener = _bind_listener(args.host, args.port)
+    except OSError as exc:
+        raise SystemExit(f"DeskPet 无法监听 {args.host}:{args.port}（{exc.strerror or exc}）") from None
+
+    with listener:
+        actual_port = listener.getsockname()[1]
+        _emit_listening_address(args.host, args.port, actual_port)
+        try:
+            if webview is not None:
+                _serve_desktop(listener, args.host, webview, open_settings=args.settings)
+            else:
+                _set_windows_loop_policy()
+                try:
+                    asyncio.run(_serve(listener, args.host, args.mode == "browser", open_settings=args.settings))
+                except KeyboardInterrupt:
+                    pass
+        except OSError as exc:
+            data_dir = os.environ.get("DESKPET_DATA_DIR")
+            target = f"数据目录 {data_dir}" if data_dir else "数据目录"
+            raise SystemExit(
+                f"DeskPet 启动失败：无法访问或创建{target}（{exc.strerror or exc}）。请检查路径不是同名文件且当前用户有读写权限。"
+            ) from None
 
 
 def _has_stuck_pywebview_bridge_threads() -> bool:

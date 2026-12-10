@@ -6,11 +6,17 @@ import os
 from pathlib import Path
 import re
 import shutil
+import tempfile
 from tempfile import NamedTemporaryFile
 from typing import Any
 import zipfile
 
 BUILTIN_CHARACTER_IDS = frozenset({"codex", "gemini", "claude"})
+WIN_RESERVED_DEVICE_IDS = frozenset({
+    "con", "prn", "aux", "nul",
+    *(f"com{i}" for i in range(1, 10)),
+    *(f"lpt{i}" for i in range(1, 10)),
+})
 PACK_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{1,31}$")
 HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 OPTIONAL_SPRITE_POSES = ("sleep", "happy", "sad", "surprised", "angry", "shy")
@@ -42,6 +48,8 @@ def _validate_pack_id(pack_id: Any) -> str:
         raise ValueError("角色 ID 必须以小写字母开头，长度 2-32，仅含小写字母、数字、_ 或 -")
     if cleaned in BUILTIN_CHARACTER_IDS:
         raise ValueError(f"角色 ID '{cleaned}' 为内置保留名称，请换一个 ID")
+    if cleaned in WIN_RESERVED_DEVICE_IDS:
+        raise ValueError(f"角色 ID '{cleaned}' 为系统保留设备名称，请换一个 ID")
     return cleaned
 
 
@@ -117,6 +125,33 @@ class CharacterPackManager:
             if tmp_path is not None:
                 tmp_path.unlink(missing_ok=True)
 
+    def _commit_staged_pack(self, pack_dir: Path, validated_sprites: dict[str, tuple[str, bytes]], manifest: dict[str, Any]) -> None:
+        self.root.mkdir(parents=True, exist_ok=True)
+        staging_dir = Path(tempfile.mkdtemp(prefix=f".staging-{pack_dir.name}-", dir=self.root))
+        backup_dir: Path | None = None
+        try:
+            for _pose, (fname, data) in validated_sprites.items():
+                (staging_dir / fname).write_bytes(data)
+            self._write_manifest(staging_dir, manifest)
+            if pack_dir.exists():
+                backup_dir = Path(tempfile.mkdtemp(prefix=f".backup-{pack_dir.name}-", dir=self.root))
+                shutil.rmtree(backup_dir, ignore_errors=True)
+                pack_dir.rename(backup_dir)
+            staging_dir.rename(pack_dir)
+            staging_dir = None  # type: ignore[assignment]
+        except Exception:
+            if backup_dir is not None and backup_dir.exists() and not pack_dir.exists():
+                try:
+                    backup_dir.rename(pack_dir)
+                except OSError:
+                    pass
+            raise
+        finally:
+            if staging_dir is not None and staging_dir.exists():
+                shutil.rmtree(staging_dir, ignore_errors=True)
+            if backup_dir is not None and backup_dir.exists():
+                shutil.rmtree(backup_dir, ignore_errors=True)
+
     def _serialize_pack(self, manifest: dict[str, Any]) -> dict[str, Any]:
         pack_id = manifest["id"]
         sprites = manifest.get("sprites") or {}
@@ -133,7 +168,12 @@ class CharacterPackManager:
         if not self.root.is_dir():
             return packs
         for child in sorted(self.root.iterdir()):
-            if not child.is_dir() or not PACK_ID_RE.match(child.name) or child.name in BUILTIN_CHARACTER_IDS:
+            if (
+                not child.is_dir()
+                or not PACK_ID_RE.match(child.name)
+                or child.name in BUILTIN_CHARACTER_IDS
+                or child.name in WIN_RESERVED_DEVICE_IDS
+            ):
                 continue
             manifest_path = child / "manifest.json"
             if not manifest_path.is_file():
@@ -147,7 +187,7 @@ class CharacterPackManager:
         return packs
 
     def get_pack(self, pack_id: str) -> dict[str, Any] | None:
-        if not PACK_ID_RE.match(pack_id) or pack_id in BUILTIN_CHARACTER_IDS:
+        if not PACK_ID_RE.match(pack_id) or pack_id in BUILTIN_CHARACTER_IDS or pack_id in WIN_RESERVED_DEVICE_IDS:
             return None
         manifest_path = self.root / pack_id / "manifest.json"
         if not manifest_path.is_file():
@@ -161,7 +201,7 @@ class CharacterPackManager:
         return None
 
     def resolve_sprite_file(self, pack_id: str, filename: str) -> Path | None:
-        if not PACK_ID_RE.match(pack_id) or pack_id in BUILTIN_CHARACTER_IDS:
+        if not PACK_ID_RE.match(pack_id) or pack_id in BUILTIN_CHARACTER_IDS or pack_id in WIN_RESERVED_DEVICE_IDS:
             return None
         if "/" in filename or "\\" in filename or filename in {"", ".", ".."}:
             return None
@@ -208,14 +248,7 @@ class CharacterPackManager:
             raise ValueError("主立绘（idle）格式无效，仅支持 PNG 或 WebP")
 
         pack_dir = self._pack_dir(validated_id)
-        if pack_dir.exists():
-            shutil.rmtree(pack_dir)
-        pack_dir.mkdir(parents=True, exist_ok=True)
-        sprite_map: dict[str, str] = {}
-        for pose, (filename, data) in validated_sprites.items():
-            (pack_dir / filename).write_bytes(data)
-            sprite_map[pose] = filename
-
+        sprite_map = {pose: filename for pose, (filename, _data) in validated_sprites.items()}
         lines = _normalize_lines({"greeting": [greeting]} if greeting.strip() else None, cleaned_name)
         manifest = {
             "id": validated_id,
@@ -228,7 +261,7 @@ class CharacterPackManager:
             "sprites": sprite_map,
             "lines": lines,
         }
-        self._write_manifest(pack_dir, manifest)
+        self._commit_staged_pack(pack_dir, validated_sprites, manifest)
         return self._serialize_pack(manifest)
 
     def import_zip(self, filename: str, content: bytes) -> dict[str, Any]:
@@ -316,14 +349,7 @@ class CharacterPackManager:
             validated_sprites[pose] = (f"{pose}{detected_ext}", data)
 
         pack_dir = self._pack_dir(pack_id)
-        if pack_dir.exists():
-            shutil.rmtree(pack_dir)
-        pack_dir.mkdir(parents=True, exist_ok=True)
-        sprite_map: dict[str, str] = {}
-        for pose, (fname, data) in validated_sprites.items():
-            (pack_dir / fname).write_bytes(data)
-            sprite_map[pose] = fname
-
+        sprite_map = {pose: fname for pose, (fname, _data) in validated_sprites.items()}
         mouth_raw = manifest_raw.get("mouth") if isinstance(manifest_raw.get("mouth"), dict) else {}
         mx = float(mouth_raw.get("x", 50.0)) if isinstance(mouth_raw.get("x"), (int, float)) else 50.0
         my = float(mouth_raw.get("y", 46.0)) if isinstance(mouth_raw.get("y"), (int, float)) else 46.0
@@ -338,7 +364,7 @@ class CharacterPackManager:
             "sprites": sprite_map,
             "lines": _normalize_lines(manifest_raw.get("lines"), name),
         }
-        self._write_manifest(pack_dir, manifest)
+        self._commit_staged_pack(pack_dir, validated_sprites, manifest)
         return self._serialize_pack(manifest)
 
     def delete_pack(self, pack_id: str) -> bool:

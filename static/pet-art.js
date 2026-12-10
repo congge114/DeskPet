@@ -614,15 +614,24 @@
         }
     }
 
+    function escapeHtmlAttr(value) {
+        return String(value ?? "")
+            .replace(/&/g, "&amp;")
+            .replace(/"/g, "&quot;")
+            .replace(/'/g, "&#39;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;");
+    }
+
     function renderPetFxSvg(characterId, mood = "idle", options = {}) {
         const id = petId(characterId);
         const pose = resolveSpritePose(mood);
         const c = PET_CHARACTERS[id];
         const prefix = String(options.idPrefix || `pet-${++nextSvgId}`).replace(/[^A-Za-z0-9_-]/g, "-");
         const gradientId = `${prefix}-${id}-fx`;
-        const fxColor = {
+        const fxColor = escapeHtmlAttr({
             full: "#EF9A34", pass: "#CBD8F3", degraded: "#80CCF1", error: "#FFD1D5",
-        }[pose] ?? c.accent;
+        }[pose] ?? c.accent);
 
         return `<svg class="pet-fx-svg" viewBox="0 0 100 100" aria-hidden="true">
             <defs>
@@ -640,13 +649,17 @@
         const pose = resolveSpritePose(mood);
         const c = PET_CHARACTERS[id];
         const prefix = String(options.idPrefix || `pet-${++nextSvgId}`).replace(/[^A-Za-z0-9_-]/g, "-");
-        const edge = pose.startsWith("edge_") ? ` data-edge="${pose.split("_")[1]}"` : "";
-        return `<div class="pet-sprite" data-pet="${id}" data-mood="${pose}" data-motion="${getPoseMotion(mood)}" data-render-id="${prefix}"${edge} style="--pet-accent:${c.accent}">
+        const edge = pose.startsWith("edge_") ? ` data-edge="${escapeHtmlAttr(pose.split("_")[1])}"` : "";
+        const safeAccent = escapeHtmlAttr(c.accent);
+        const safeName = escapeHtmlAttr(c.name);
+        const safeMainSrc = escapeHtmlAttr(getPetSpriteUrl(id, mood));
+        const safeBlinkSrc = escapeHtmlAttr(getPetSpriteUrl(id, "blink"));
+        return `<div class="pet-sprite" data-pet="${escapeHtmlAttr(id)}" data-mood="${escapeHtmlAttr(pose)}" data-motion="${escapeHtmlAttr(getPoseMotion(mood))}" data-render-id="${prefix}"${edge} style="--pet-accent:${safeAccent}">
             <div class="pet-aura" aria-hidden="true"></div>
             <div class="pet-shadow" aria-hidden="true"></div>
             <div class="pet-body">
-                <img class="pet-img pet-img-main" src="${getPetSpriteUrl(id, mood)}" alt="${c.name}" draggable="false" decoding="async">
-                ${pose === "idle" && c.hasBlink ? `<img class="pet-img pet-img-blink" src="${getPetSpriteUrl(id, "blink")}" alt="" aria-hidden="true" draggable="false" decoding="async">` : ""}
+                <img class="pet-img pet-img-main" src="${safeMainSrc}" alt="${safeName}" draggable="false" decoding="async">
+                ${pose === "idle" && c.hasBlink ? `<img class="pet-img pet-img-blink" src="${safeBlinkSrc}" alt="" aria-hidden="true" draggable="false" decoding="async">` : ""}
                 ${renderPetFxSvg(id, mood, { idPrefix: prefix })}
             </div>
         </div>`;

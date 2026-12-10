@@ -31,6 +31,26 @@ def test_health_and_pages_offline(client: TestClient) -> None:
         assert "/static/vendor/alpine.min.js" in body
 
 
+def test_openapi_schema_and_character_create_required_idle(client: TestClient) -> None:
+    resp = client.get("/openapi.json")
+    assert resp.status_code == 200
+    schema = resp.json()
+    assert "openapi" in schema
+    create_op = schema["paths"]["/api/characters/create"]["post"]
+    body_ref = create_op["requestBody"]["content"]["multipart/form-data"]["schema"]["$ref"]
+    model_name = body_ref.rsplit("/", 1)[-1]
+    required_fields = schema["components"]["schemas"][model_name]["required"]
+    assert {"pack_id", "name", "idle"}.issubset(set(required_fields))
+
+    docs = client.get("/docs")
+    assert docs.status_code == 200
+    assert "/openapi.json" in docs.text
+
+    # Omitting required idle file must still be rejected with 422
+    missing_idle = client.post("/api/characters/create", data={"pack_id": "no_idle", "name": "NoIdle"})
+    assert missing_idle.status_code == 422
+
+
 def test_config_roundtrip_validation_and_ws_sync(client: TestClient) -> None:
     initial = client.get("/api/config")
     assert initial.status_code == 200
@@ -164,7 +184,9 @@ def test_corrupt_settings_json_recovers_with_backup_and_qa_guards(tmp_path: Path
     launcher.main(["--no-browser", "--port", "0"])
 
 
-def test_multi_instance_concurrent_config_updates_no_lost_writes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_multi_instance_concurrent_config_updates_no_lost_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, directory_alias,
+) -> None:
     import json
     import os
     import subprocess
@@ -178,7 +200,7 @@ def test_multi_instance_concurrent_config_updates_no_lost_writes(tmp_path: Path,
     data_dir.mkdir()
     settings_path = data_dir / "settings.json"
     link_dir = tmp_path / "linked_data"
-    link_dir.symlink_to(data_dir)
+    directory_alias(link_dir, data_dir)
     linked_settings = link_dir / "settings.json"
 
     tmp_a = tmp_path / "tmp_a"

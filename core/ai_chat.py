@@ -10,7 +10,7 @@ from typing import Any
 
 import httpx
 
-from core.config import ConfigManager, PetSettings
+from core.config import ConfigIOError, ConfigManager, PetSettings
 from core.events import EventBus
 
 _MAX_HISTORY_MESSAGES = 16
@@ -146,20 +146,31 @@ class AIChatService:
             pass
         return {}
 
-    def _save_history(self) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
+    def _save_history(self, snapshot: dict[str, list[dict[str, str]]] | None = None) -> None:
+        data = self._history if snapshot is None else snapshot
         tmp_path: Path | None = None
         try:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
             with NamedTemporaryFile(mode="w", encoding="utf-8", dir=self._path.parent, delete=False) as tmp:
                 tmp_path = Path(tmp.name)
-                json.dump(self._history, tmp, ensure_ascii=False, indent=2)
+                json.dump(data, tmp, ensure_ascii=False, indent=2)
                 tmp.write("\n")
                 tmp.flush()
                 os.fsync(tmp.fileno())
             os.replace(tmp_path, self._path)
+            tmp_path = None
+        except OSError as exc:
+            raise ConfigIOError(
+                f"无法写入聊天记录文件 {self._path}（{exc.strerror or exc.__class__.__name__}）。"
+                f"请检查目录 {self._path.parent} 的写入权限或移除同名目录后重试。",
+                self._path,
+            ) from None
         finally:
             if tmp_path is not None:
-                tmp_path.unlink(missing_ok=True)
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     def get_history(self, character_id: str) -> list[dict[str, str]]:
         return list(self._history.get(character_id, []))
@@ -167,7 +178,8 @@ class AIChatService:
     async def clear_history(self, character_id: str) -> list[dict[str, str]]:
         async with self._lock:
             self._history.pop(character_id, None)
-            self._save_history()
+            snapshot = {k: list(v) for k, v in self._history.items()}
+            await asyncio.to_thread(self._save_history, snapshot)
             return []
 
     def _resolve_api_key(self, settings: PetSettings) -> str | None:
@@ -223,13 +235,19 @@ class AIChatService:
                 resp = await client.post(url, headers=headers, json=payload)
                 resp.raise_for_status()
                 data = resp.json()
-                choice = (data.get("choices") or [{}])[0]
-                content = (choice.get("message") or {}).get("content", "")
+                if not isinstance(data, dict):
+                    raise ValueError("模型返回了无效的 JSON 响应结构")
+                choices = data.get("choices")
+                choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
+                msg_obj = choice.get("message")
+                content = msg_obj.get("content") if isinstance(msg_obj, dict) else None
                 if isinstance(content, list):
-                    content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
-                if not str(content).strip():
+                    content = "".join(
+                        str(part.get("text", "")) for part in content if isinstance(part, dict) and part.get("text") is not None
+                    )
+                if content is None or not isinstance(content, str) or not content.strip():
                     raise ValueError("模型返回了空回复")
-                return str(content).strip()
+                return content.strip()
 
             if provider == "anthropic":
                 url = base_url if base_url.endswith("/messages") else f"{base_url}/messages"
@@ -248,8 +266,16 @@ class AIChatService:
                 resp = await client.post(url, headers=headers, json=payload)
                 resp.raise_for_status()
                 data = resp.json()
-                blocks = data.get("content") or []
-                text = "".join(block.get("text", "") for block in blocks if isinstance(block, dict) and block.get("type") == "text").strip()
+                if not isinstance(data, dict):
+                    raise ValueError("Anthropic 模型返回了无效的 JSON 响应结构")
+                blocks = data.get("content")
+                if not isinstance(blocks, list):
+                    blocks = []
+                text = "".join(
+                    str(block.get("text", ""))
+                    for block in blocks
+                    if isinstance(block, dict) and block.get("type") == "text" and block.get("text") is not None
+                ).strip()
                 if not text:
                     raise ValueError("Anthropic 模型返回了空回复")
                 return text
@@ -276,9 +302,15 @@ class AIChatService:
                 resp = await client.post(url, params={"key": api_key}, json=payload)
                 resp.raise_for_status()
                 data = resp.json()
-                candidates = data.get("candidates") or []
-                parts = ((candidates[0].get("content") or {}).get("parts") or []) if candidates else []
-                text = "".join(part.get("text", "") for part in parts if isinstance(part, dict)).strip()
+                if not isinstance(data, dict):
+                    raise ValueError("Gemini 模型返回了无效的 JSON 响应结构")
+                candidates = data.get("candidates")
+                first_cand = candidates[0] if isinstance(candidates, list) and candidates and isinstance(candidates[0], dict) else {}
+                cand_content = first_cand.get("content")
+                parts = cand_content.get("parts") if isinstance(cand_content, dict) and isinstance(cand_content.get("parts"), list) else []
+                text = "".join(
+                    str(part.get("text", "")) for part in parts if isinstance(part, dict) and part.get("text") is not None
+                ).strip()
                 if not text:
                     raise ValueError("Gemini 模型返回了空回复")
                 return text
@@ -311,7 +343,8 @@ class AIChatService:
         async with self._lock:
             updated = [*self._history.get(character_id, []), {"role": "user", "content": cleaned}, {"role": "assistant", "content": reply_text}]
             self._history[character_id] = updated[-_MAX_HISTORY_MESSAGES:]
-            self._save_history()
+            snapshot = {k: list(v) for k, v in self._history.items()}
+            await asyncio.to_thread(self._save_history, snapshot)
             saved_history = list(self._history[character_id])
 
         result = {

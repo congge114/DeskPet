@@ -114,7 +114,7 @@ button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 }
 .companion[data-platform="windows"] .pet-stage,
 .companion[data-platform="windows"] .floating-grip {
-    background: rgba(15, 23, 42, 0.015);
+    background: rgba(15, 23, 42, 0.004);
 }
 .companion[data-side="left"] .pet-stage { left: 0; right: auto; }
 .companion[data-vside="top"] .pet-stage { top: 0; bottom: auto; }
@@ -241,14 +241,14 @@ button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
     --bubble-bottom: calc(126px * var(--pet-scale));
     right: calc(128px * var(--pet-scale));
     bottom: var(--bubble-bottom);
-    --panel-max-height: calc(var(--panel-height, 100vh) - var(--bubble-bottom) - 8px);
+    --panel-max-height: max(180px, calc(var(--panel-height, 100vh) - var(--bubble-bottom) - 10px));
 }
 .companion[data-side="left"] .pet-bubble { left: calc(128px * var(--pet-scale)); right: 8px; }
 .companion[data-vside="top"] .pet-bubble {
     --bubble-top: calc(128px * var(--pet-scale));
     top: var(--bubble-top);
     bottom: auto;
-    --panel-max-height: calc(var(--panel-height, 100vh) - var(--bubble-top) - 8px);
+    --panel-max-height: max(180px, calc(var(--panel-height, 100vh) - var(--bubble-top) - 10px));
     transform-origin: right top;
     animation-name: companion-pop-in-top;
 }

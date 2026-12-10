@@ -102,7 +102,7 @@ def test_reminders_ack_snooze_trigger_and_focus_mute(client: TestClient) -> None
     assert suppressed is None
 
 
-def test_reminders_multi_instance_ack_and_corrupt_wellness_recovery(tmp_path: Path) -> None:
+def test_reminders_multi_instance_ack_and_corrupt_wellness_recovery(tmp_path: Path, directory_alias) -> None:
     from datetime import date
     import os
     import sys
@@ -127,7 +127,7 @@ def test_reminders_multi_instance_ack_and_corrupt_wellness_recovery(tmp_path: Pa
     proc_dir = tmp_path / "proc_shared"
     proc_dir.mkdir()
     link_dir = tmp_path / "proc_linked"
-    link_dir.symlink_to(proc_dir)
+    directory_alias(link_dir, proc_dir)
     tmp_a = tmp_path / "rem_tmp_a"
     tmp_b = tmp_path / "rem_tmp_b"
     tmp_a.mkdir()

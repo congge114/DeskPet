@@ -4,6 +4,7 @@ import asyncio
 from collections import deque
 from collections.abc import AsyncIterator
 from typing import Any
+import uuid
 
 from core.models import EventEnvelope, utc_now
 
@@ -12,6 +13,7 @@ class EventBus:
     """In-memory event replay and fanout within one asyncio event loop."""
 
     def __init__(self) -> None:
+        self.boot_id = uuid.uuid4().hex[:12]
         self._seq = 0
         self._history: deque[EventEnvelope] = deque(maxlen=200)
         self._subscribers: set[asyncio.Queue[EventEnvelope]] = set()
@@ -19,7 +21,7 @@ class EventBus:
     async def publish(self, event: str, payload: dict[str, Any]) -> EventEnvelope:
         self._seq += 1
         envelope = EventEnvelope(
-            seq=self._seq, event=event, timestamp=utc_now(), payload=payload,
+            seq=self._seq, event=event, timestamp=utc_now(), payload=payload, boot_id=self.boot_id,
         )
         self._history.append(envelope)
         for queue in list(self._subscribers):

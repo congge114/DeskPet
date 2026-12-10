@@ -454,6 +454,7 @@ button { cursor: pointer; }
 @media (max-width: 560px) {
     .character-grid, .mode-grid, .number-grid, .two-input-row, .upload-grid { grid-template-columns: 1fr; }
     .preview-stage { grid-template-columns: 1fr; justify-items: center; }
+    .segmented-5 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 
 :root[data-reduce-transparency] .topbar,

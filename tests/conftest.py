@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import os
+import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -8,6 +11,28 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+
+
+@pytest.fixture
+def directory_alias() -> Callable[[Path, Path], None]:
+    """Use a junction on Windows when a directory symlink needs extra privileges."""
+    def create(link: Path, target: Path) -> None:
+        target = target.resolve(strict=True)
+        try:
+            link.symlink_to(target, target_is_directory=True)
+        except OSError as exc:
+            if sys.platform != "win32" or getattr(exc, "winerror", None) != 1314:
+                raise
+            env = {**os.environ, "DESKPET_TEST_LINK": str(link), "DESKPET_TEST_TARGET": str(target)}
+            subprocess.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                 "$ErrorActionPreference='Stop'; New-Item -ItemType Junction "
+                 "-Path $env:DESKPET_TEST_LINK -Target $env:DESKPET_TEST_TARGET | Out-Null"],
+                env=env, check=True, capture_output=True, timeout=15,
+            )
+        assert link.is_dir() and link.resolve() == target
+
+    return create
 
 
 @pytest.fixture(autouse=True)

@@ -119,6 +119,47 @@ def test_bind_listener_and_server_url() -> None:
     assert launcher._server_url("::", 18930) == "http://[::1]:18930"
 
 
+def test_startup_port_logging_normal_conflict_and_ephemeral(monkeypatch, capsys) -> None:
+    import socket
+
+    async def noop_serve(listener, host, open_browser, open_settings=False) -> None:
+        return None
+
+    monkeypatch.setattr(launcher, "_serve", noop_serve)
+
+    # 1. Normal explicit port
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        free_port = probe.getsockname()[1]
+    launcher.main(["--no-browser", "--host", "127.0.0.1", "--port", str(free_port)])
+    out_normal = capsys.readouterr().out.strip()
+    assert f"http://127.0.0.1:{free_port}" in out_normal
+    assert f"requested port: {free_port}" in out_normal
+    assert f"actual port: {free_port}" in out_normal
+
+    # 2. Occupied explicit port -> automatic fallback + explicit requested/actual/URL log
+    blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    blocker.bind(("127.0.0.1", 0))
+    blocker.listen(1)
+    busy_port = blocker.getsockname()[1]
+    try:
+        launcher.main(["--no-browser", "--host", "127.0.0.1", "--port", str(busy_port)])
+    finally:
+        blocker.close()
+    out_conflict = capsys.readouterr().out.strip()
+    assert f"requested port: {busy_port}" in out_conflict
+    assert f"actual port: {busy_port}" not in out_conflict
+    assert "fell back to port" in out_conflict
+    assert "http://127.0.0.1:" in out_conflict
+
+    # 3. Ephemeral --port 0
+    launcher.main(["--no-browser", "--host", "127.0.0.1", "--port", "0"])
+    out_zero = capsys.readouterr().out.strip()
+    assert "requested port: 0" in out_zero
+    assert "actual port: 0" not in out_zero
+    assert "http://127.0.0.1:" in out_zero
+
+
 @pytest.mark.parametrize("startup_error", [None, RuntimeError("Failed to resolve Python.Runtime.Loader.Initialize")])
 def test_serve_desktop_wires_controller_and_start_callback(monkeypatch, startup_error) -> None:
     start_calls: list[tuple] = []

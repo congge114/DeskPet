@@ -15,3 +15,4 @@ class EventEnvelope(BaseModel):
     event: str
     timestamp: datetime
     payload: dict[str, Any] = Field(default_factory=dict)
+    boot_id: str | None = None

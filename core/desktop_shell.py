@@ -20,7 +20,7 @@ def companion_dimensions(mode: str, size: str = "md", expanded_mode: str = "coll
     if mode == "floating":
         return 364, 428
     scale = max(PET_SIZE_SCALES.get(size, 1.0), 0.96)
-    return min(520, round(476 * scale)), min(560, round(524 * scale))
+    return min(564, round(476 * scale)), min(620, round(524 * scale))
 
 
 def companion_pet_box(size: str = "md") -> tuple[int, int]:
@@ -182,6 +182,22 @@ def _win32_monitor_rect_for_point(px: int, py: int, scale: float) -> tuple[int, 
     return None
 
 
+def _win32_text_scale_factor() -> float:
+    """Read Windows Accessibility TextScaleFactor (100-225 -> 1.0-2.25)."""
+    if not is_windows():
+        return 1.0
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Accessibility") as key:
+            value, _ = winreg.QueryValueEx(key, "TextScaleFactor")
+        if isinstance(value, (int, float)) and 100 <= value <= 300:
+            return max(1.0, min(3.0, float(value) / 100.0))
+    except Exception:
+        pass
+    return 1.0
+
+
 def _win32_primary_screen_size(scale: float) -> tuple[int, int] | None:
     if not is_windows():
         return None
@@ -224,6 +240,7 @@ class DesktopShellController:
         self._companion_layout = ("pet", "md")
         self._hit_rects: list[tuple[float, float, float, float]] = []
         self._hit_region_specs: list[tuple[float, float, float, float, float, float]] = []
+        self._hit_region_dpr: float | None = None
         self._tray_icon: Any = None
         self._tray_menu: Any = None
         self._tray_toggle: Any = None
@@ -278,15 +295,8 @@ class DesktopShellController:
         self.show_companion(hide_settings=not self._open_settings_on_start)
 
     def _ensure_windows_animation_effects(self) -> None:
-        if not is_windows():
-            return
-        try:
-            user32 = _win32_user32()
-            enabled = ctypes.c_int(0)
-            if user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(enabled), 0) and not enabled.value:
-                user32.SystemParametersInfoW(0x1043, 0, ctypes.c_void_p(1), 0x03)
-        except Exception:
-            logger.debug("Could not enable Windows animation effects", exc_info=True)
+        # Respect the user's Windows Accessibility animation preference; never silently mutate global OS settings.
+        return
 
     def _before_show_win32_companion(self) -> None:
         if not is_windows() or self.companion_window is None:
@@ -301,14 +311,34 @@ class DesktopShellController:
         except Exception:
             logger.debug("Could not configure WinForms companion taskbar visibility before show", exc_info=True)
 
-    def _win32_hit_region_snapshot(self) -> tuple[list[tuple[float, float, float, float, float, float]], tuple[int, int]]:
+    def _win32_hit_region_snapshot(
+        self,
+    ) -> tuple[list[tuple[float, float, float, float, float, float]], tuple[int, int], float | None]:
         with self._lock:
-            return list(self._hit_region_specs), (self._bounds[2], self._bounds[3])
+            return list(self._hit_region_specs), (self._bounds[2], self._bounds[3]), self._hit_region_dpr
+
+    def _sync_win32_webview_zoom_on_ui(self, webview: Any) -> None:
+        if not is_windows() or webview is None:
+            return
+        try:
+            text_scale = _win32_text_scale_factor()
+            target_zoom = 1.0 / text_scale
+            controller = self._win32_webview_controller(webview)
+            for target in (controller, webview):
+                if target is None or not hasattr(target, "ZoomFactor"):
+                    continue
+                current = getattr(target, "ZoomFactor", None)
+                if not isinstance(current, (int, float)) or abs(float(current) - target_zoom) > 0.005:
+                    target.ZoomFactor = target_zoom
+                break
+        except Exception:
+            logger.debug("Could not sync WebView2 ZoomFactor for Windows TextScaleFactor", exc_info=True)
 
     def _prepare_win32_companion_on_ui(
         self, native: Any, want_taskbar: bool, *,
         specs: list[tuple[float, float, float, float, float, float]] | None = None,
         bounds_size: tuple[int, int] | None = None,
+        dpr: float | None = None,
     ) -> None:
         try:
             if hasattr(native, "ShowInTaskbar") and getattr(native, "ShowInTaskbar", None) != want_taskbar:
@@ -331,6 +361,7 @@ class DesktopShellController:
                 controller = self._win32_webview_controller(webview)
                 if hasattr(controller, "DefaultBackgroundColor"):
                     controller.DefaultBackgroundColor = Color.Transparent
+                self._sync_win32_webview_zoom_on_ui(webview)
         except Exception:
             logger.debug("Could not configure WinForms surface colors", exc_info=True)
         try:
@@ -343,7 +374,7 @@ class DesktopShellController:
             dwmapi.DwmExtendFrameIntoClientArea(hwnd, ctypes.byref(margins))
         except Exception:
             logger.debug("Could not extend DWM frame into companion window", exc_info=True)
-        self._sync_win32_hit_region_on_ui(native, specs=specs, bounds_size=bounds_size)
+        self._sync_win32_hit_region_on_ui(native, specs=specs, bounds_size=bounds_size, dpr=dpr)
         _safe_call(native, "Invalidate")
         _safe_call(getattr(getattr(native, "browser", None), "webview", None), "Invalidate")
 
@@ -354,10 +385,12 @@ class DesktopShellController:
         if _win32_hwnd(native) is None:
             return
         want_taskbar = not (settings if settings is not None else self._config.load()).companion_hide_taskbar
-        specs, bounds_size = self._win32_hit_region_snapshot()
+        specs, bounds_size, dpr = self._win32_hit_region_snapshot()
         _on_win32_main(
             native,
-            lambda: self._prepare_win32_companion_on_ui(native, want_taskbar, specs=specs, bounds_size=bounds_size),
+            lambda: self._prepare_win32_companion_on_ui(
+                native, want_taskbar, specs=specs, bounds_size=bounds_size, dpr=dpr,
+            ),
         )
 
     @staticmethod
@@ -451,6 +484,7 @@ class DesktopShellController:
         self, native: Any, *,
         specs: list[tuple[float, float, float, float, float, float]] | None = None,
         bounds_size: tuple[int, int] | None = None,
+        dpr: float | None = None,
         clear: bool = False,
     ) -> None:
         hwnd = _win32_hwnd(native)
@@ -459,19 +493,30 @@ class DesktopShellController:
         if clear:
             self._apply_win32_hit_region_on_ui(native, [], 1.0, 1, 1)
             return
+        # Ensure WebView2 cancels out Windows TextScaleFactor when ready.
+        webview = getattr(getattr(native, "browser", None), "webview", None)
+        if webview is not None:
+            self._sync_win32_webview_zoom_on_ui(webview)
         # Never acquire self._lock on the WinForms UI thread (avoids AB-BA deadlock with Control.Invoke).
         resolved_specs = list(self._hit_region_specs) if specs is None else specs
         resolved_bounds = (self._bounds[2], self._bounds[3]) if bounds_size is None else bounds_size
-        scale = self._win32_window_scale(native, hwnd)
+        resolved_dpr = self._hit_region_dpr if dpr is None else dpr
+        dpi_scale = self._win32_window_scale(native, hwnd)
+        rgn_scale = (
+            float(resolved_dpr)
+            if isinstance(resolved_dpr, (int, float)) and not isinstance(resolved_dpr, bool)
+            and math.isfinite(resolved_dpr) and 0.25 < resolved_dpr < 8.0
+            else dpi_scale
+        )
         client_size = getattr(native, "ClientSize", None)
-        max_w, max_h = (max(1, round(value * scale)) for value in resolved_bounds)
+        max_w, max_h = (max(1, round(value * dpi_scale)) for value in resolved_bounds)
         for size in (native, client_size):
             width, height = getattr(size, "Width", None), getattr(size, "Height", None)
             if type(width) is int and width > 0:
                 max_w = width
             if type(height) is int and height > 0:
                 max_h = height
-        self._apply_win32_hit_region_on_ui(native, resolved_specs, scale, max_w, max_h)
+        self._apply_win32_hit_region_on_ui(native, resolved_specs, rgn_scale, max_w, max_h)
 
     def _sync_win32_hit_region(self, *, clear: bool = False) -> None:
         if not is_windows() or self.companion_window is None:
@@ -479,10 +524,12 @@ class DesktopShellController:
         native = getattr(self.companion_window, "native", None)
         if _win32_hwnd(native) is None:
             return
-        specs, bounds_size = ([], (1, 1)) if clear else self._win32_hit_region_snapshot()
+        specs, bounds_size, dpr = ([], (1, 1), None) if clear else self._win32_hit_region_snapshot()
         _on_win32_main(
             native,
-            lambda: self._sync_win32_hit_region_on_ui(native, specs=specs, bounds_size=bounds_size, clear=clear),
+            lambda: self._sync_win32_hit_region_on_ui(
+                native, specs=specs, bounds_size=bounds_size, dpr=dpr, clear=clear,
+            ),
         )
 
     def _prepare_gtk_companion(self) -> None:
@@ -1039,7 +1086,9 @@ class DesktopShellController:
         except Exception:
             logger.debug("Could not update Cocoa companion click-through", exc_info=True)
 
-    def set_hit_rects(self, rects: list[list[float]] | None) -> dict[str, Any]:
+    def set_hit_rects(
+        self, rects: list[list[float]] | None, dpr: float | None = None,
+    ) -> dict[str, Any]:
         valid_rects: list[tuple[float, float, float, float]] = []
         valid_specs: list[tuple[float, float, float, float, float, float]] = []
         if isinstance(rects, list):
@@ -1059,9 +1108,14 @@ class DesktopShellController:
                 ):
                     valid_rects.append((x, y, w, h))
                     valid_specs.append((x, y, w, h, radius, pad))
+        valid_dpr: float | None = None
+        if isinstance(dpr, (int, float)) and not isinstance(dpr, bool) and math.isfinite(dpr) and 0.25 < dpr < 8.0:
+            valid_dpr = float(dpr)
         with self._lock:
             self._hit_rects = valid_rects
             self._hit_region_specs = valid_specs
+            if valid_dpr is not None:
+                self._hit_region_dpr = valid_dpr
         self._on_cocoa_main(self._sync_macos_click_through)
         self._sync_win32_hit_region()
         return {"ok": True, "count": len(valid_rects)}
@@ -1239,8 +1293,8 @@ class DesktopShellController:
         anchor_vertical: Literal["bottom", "top"] = "bottom",
     ) -> dict[str, Any]:
         w, h = companion_dimensions(settings.companion_mode, settings.pet_size, mode)
-        w = max(120, min(int(width), 520)) if width is not None else w
-        h = max(64, min(int(height), 580)) if height is not None else h
+        w = max(120, min(int(width), 564)) if width is not None else w
+        h = max(64, min(int(height), 620)) if height is not None else h
         window = self.companion_window
         native = getattr(window, "native", None)
         hwnd = _win32_hwnd(native) if is_windows() else None
@@ -1265,6 +1319,7 @@ class DesktopShellController:
             self._bounds = [nx, ny, w, h]
             want_taskbar = not settings.companion_hide_taskbar
             specs = list(self._hit_region_specs)
+            dpr = self._hit_region_dpr
             bounds_size = (w, h)
 
             def resize_win32() -> None:
@@ -1277,7 +1332,9 @@ class DesktopShellController:
                 except Exception:
                     logger.debug("Could not resize Win32 companion", exc_info=True)
                 finally:
-                    self._prepare_win32_companion_on_ui(native, want_taskbar, specs=specs, bounds_size=bounds_size)
+                    self._prepare_win32_companion_on_ui(
+                        native, want_taskbar, specs=specs, bounds_size=bounds_size, dpr=dpr,
+                    )
                     self._notify_win32_position_changed_on_ui(native)
 
             _on_win32_main(native, resize_win32)
@@ -1528,8 +1585,8 @@ class CompanionWindowJsApi(SettingsWindowJsApi):
     def log_companion_event(self, event: str, detail: Any = None) -> None:
         self._controller.log_companion_event(event, detail)
 
-    def set_hit_rects(self, rects: list[list[float]] | None) -> dict[str, Any]:
-        return self._controller.set_hit_rects(rects)
+    def set_hit_rects(self, rects: list[list[float]] | None, dpr: float | None = None) -> dict[str, Any]:
+        return self._controller.set_hit_rects(rects, dpr)
 
     def set_companion_expanded(
         self, mode: str = "collapsed", width: int | None = None, height: int | None = None,

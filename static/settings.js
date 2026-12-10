@@ -26,6 +26,7 @@
         Alpine.data("deskPetSettings", () => {
             let socket, reconnectTimer, statusTimer, quitTimer, updateCheckTimer, animator;
             let lastSequence = 0;
+            let lastBootId = null;
             let stopped = false;
             const systemTheme = matchMedia("(prefers-color-scheme: dark)");
             const reducedMotionQuery = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
@@ -435,7 +436,7 @@
                     const previousMode = this.config.companion_mode;
                     try {
                         const updated = await request("/api/config", "PUT", patch);
-                        if (stopped) return;
+                        if (stopped) return false;
                         this.config = { ...this.config, ...updated };
                         this.applyTheme();
                         this.syncPreview();
@@ -444,8 +445,10 @@
                         } else {
                             this.flashStatus("已实时同步");
                         }
+                        return true;
                     } catch (error) {
                         this.errorMessage = `保存设置失败 · ${error.message}`;
+                        return false;
                     }
                 },
                 saveNumber(key, rawValue, min, max) {
@@ -514,19 +517,21 @@
                     if (this.aiDraft.ai_api_key.trim()) {
                         patch.ai_api_key = this.aiDraft.ai_api_key.trim();
                     }
-                    await this.saveConfig(patch);
-                    this.aiDraft.ai_api_key = "";
+                    const saved = await this.saveConfig(patch);
+                    if (saved) this.aiDraft.ai_api_key = "";
+                    return saved;
                 },
                 async clearAiKey() {
-                    await this.saveConfig({ ai_api_key: "" });
-                    this.aiDraft.ai_api_key = "";
+                    const saved = await this.saveConfig({ ai_api_key: "" });
+                    if (saved) this.aiDraft.ai_api_key = "";
                 },
                 async testAiConnection() {
                     this.testingAi = true;
                     this.aiTestResult = "";
                     this.errorMessage = "";
                     try {
-                        await this.saveAiSettings();
+                        const saved = await this.saveAiSettings();
+                        if (!saved) return;
                         const res = await request("/api/chat/test", "POST");
                         this.aiTestResult = `✅ ${res.reply}`;
                     } catch (error) {
@@ -662,10 +667,17 @@
                     socket.addEventListener("message", (message) => {
                         let frame;
                         try { frame = JSON.parse(message.data); } catch { return; }
+                        if (frame.boot_id && lastBootId && frame.boot_id !== lastBootId) {
+                            lastSequence = 0;
+                        }
+                        if (frame.boot_id) lastBootId = frame.boot_id;
                         if (frame.event === "heartbeat" || frame.seq <= lastSequence) return;
                         lastSequence = frame.seq;
                         if (frame.event === "config.updated" && frame.payload) {
                             this.config = { ...this.config, ...frame.payload };
+                            const pendingKey = this.aiDraft.ai_api_key;
+                            this.syncAiDraftFromConfig();
+                            this.aiDraft.ai_api_key = pendingKey;
                             this.applyTheme();
                             this.syncPreview();
                         } else if (frame.event === "update.status") {

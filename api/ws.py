@@ -17,6 +17,15 @@ _HEARTBEAT_SECONDS = 15
 async def events(
     websocket: WebSocket, last_seq: Annotated[int, Query(ge=0)] = 0,
 ) -> None:
+    origin = websocket.headers.get("origin")
+    sec_fetch_site = websocket.headers.get("sec-fetch-site")
+    expected_scheme = "https" if websocket.url.scheme == "wss" else "http"
+    expected_origin = f"{expected_scheme}://{websocket.url.netloc}"
+    if sec_fetch_site == "cross-site" or (
+        origin is not None and origin.rstrip("/") != expected_origin
+    ):
+        await websocket.close(code=1008)
+        return
     bus: EventBus = websocket.app.state.services.event_bus
     await websocket.accept()
     stream = bus.subscribe(last_seq=last_seq)
@@ -41,7 +50,7 @@ async def events(
                 pending_event = asyncio.ensure_future(anext(stream))
             if not done:
                 heartbeat = EventEnvelope(
-                    seq=last_sent, event="heartbeat", timestamp=utc_now(), payload={},
+                    seq=last_sent, event="heartbeat", timestamp=utc_now(), payload={}, boot_id=bus.boot_id,
                 )
                 await websocket.send_json(heartbeat.model_dump(mode="json"))
     except (WebSocketDisconnect, OSError, asyncio.CancelledError):

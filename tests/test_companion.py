@@ -460,7 +460,7 @@ def test_windows_pet_animation_effect_hints() -> None:
     assert "#ff0000" not in companion_css.lower()
 
 
-def test_winforms_show_companion_does_not_deadlock_with_ui_thread_and_enables_animation(
+def test_winforms_show_companion_does_not_deadlock_and_respects_animation_preference(
     tmp_path: Path, monkeypatch,
 ) -> None:
     import threading
@@ -534,14 +534,15 @@ def test_winforms_show_companion_does_not_deadlock_with_ui_thread_and_enables_an
     shell.on_webview_started()
 
     assert ui_error == []
-    assert (0x1042, 0) in spi_calls
-    assert (0x1043, 1) in spi_calls
-    assert current_anim[0] == 1
+    assert current_anim[0] == 0
+    assert not any(action == 0x1043 for action, _ in spi_calls)
 
-    # Already enabled -> should not write SPI_SETCLIENTAREAANIMATION again.
+    # The enabled preference is also left unchanged.
     spi_calls.clear()
+    current_anim[0] = 1
     shell._ensure_windows_animation_effects()
-    assert spi_calls == [(0x1042, 1)]
+    assert current_anim[0] == 1
+    assert not any(action == 0x1043 for action, _ in spi_calls)
 
 
 def test_macos_hide_companion_keeps_dock_hidden_when_tray_active(tmp_path: Path, monkeypatch) -> None:

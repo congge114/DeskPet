@@ -16,7 +16,13 @@ from pydantic import BaseModel, Field, ValidationError
 
 from core.ai_chat import AIChatService
 from core.autostart import AutoStartError, AutoStartManager
-from core.character_packs import BUILTIN_CHARACTER_IDS, CharacterPackManager, MAX_SINGLE_IMAGE_BYTES, MAX_ZIP_BYTES
+from core.character_packs import (
+    BUILTIN_CHARACTER_IDS,
+    CharacterPackManager,
+    MAX_SINGLE_IMAGE_BYTES,
+    MAX_ZIP_BYTES,
+    PACK_ID_RE,
+)
 from core.config import ConfigManager, PetSettings
 from core.events import EventBus
 from core.pomodoro import PomodoroManager, PomodoroPhase
@@ -176,6 +182,7 @@ async def get_config(request: Request, response: Response) -> dict[str, Any]:
 
 @router.put("/config")
 async def update_config(request: Request, response: Response, patch: dict[str, Any]) -> dict[str, Any]:
+    _same_origin_guard(request, "Configuration updates require a same-origin request")
     services = _services(request)
     async with services.config_update_lock:
         if "pet_character" in patch and isinstance(patch["pet_character"], str):
@@ -344,6 +351,15 @@ async def reminders_test(request: Request, body: ReminderAckRequest | None = Non
 
 # --- AI Companion Chat ---
 
+def _resolve_chat_character_id(services: AppServices, raw: str | None) -> str:
+    if raw is None:
+        return services.config.load().pet_character.strip().lower()
+    cleaned = raw.strip().lower()
+    if not cleaned or not PACK_ID_RE.match(cleaned):
+        raise HTTPException(422, f"Invalid character_id: {raw!r}")
+    return cleaned
+
+
 @router.get("/chat/history")
 async def chat_history(
     request: Request,
@@ -351,7 +367,7 @@ async def chat_history(
     character_id: Annotated[str | None, Query(max_length=32)] = None,
 ) -> dict[str, Any]:
     services = _services(request)
-    cid = (character_id or services.config.load().pet_character).strip().lower()
+    cid = _resolve_chat_character_id(services, character_id)
     response.headers["Cache-Control"] = "no-store"
     return {"character_id": cid, "history": services.chat.get_history(cid)}
 
@@ -360,7 +376,7 @@ async def chat_history(
 async def chat_send(request: Request, body: ChatSendRequest) -> dict[str, Any]:
     _same_origin_guard(request)
     services = _services(request)
-    cid = (body.character_id or services.config.load().pet_character).strip().lower()
+    cid = _resolve_chat_character_id(services, body.character_id)
     pack = services.character_packs.get_pack(cid)
     try:
         return await services.chat.send_message(
@@ -381,7 +397,7 @@ async def chat_send(request: Request, body: ChatSendRequest) -> dict[str, Any]:
 async def chat_clear(request: Request, body: ChatClearRequest | None = None) -> dict[str, Any]:
     _same_origin_guard(request)
     services = _services(request)
-    cid = ((body.character_id if body else None) or services.config.load().pet_character).strip().lower()
+    cid = _resolve_chat_character_id(services, body.character_id if body else None)
     await services.chat.clear_history(cid)
     return {"ok": True, "character_id": cid, "history": []}
 
@@ -423,12 +439,12 @@ async def create_character_pack(
     request: Request,
     pack_id: Annotated[str, Form()],
     name: Annotated[str, Form()],
+    idle: Annotated[UploadFile, File()],
     title: Annotated[str, Form()] = "",
     personality: Annotated[str, Form()] = "",
     accent: Annotated[str, Form()] = "#5B8DEF",
     system_prompt: Annotated[str, Form()] = "",
     greeting: Annotated[str, Form()] = "",
-    idle: Annotated[UploadFile, File()] = ...,
     full: Annotated[UploadFile | None, File()] = None,
     pat: Annotated[UploadFile | None, File()] = None,
     degraded: Annotated[UploadFile | None, File()] = None,

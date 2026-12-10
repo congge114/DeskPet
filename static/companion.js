@@ -116,7 +116,7 @@
     function previewDimensions(mode, scale) {
         if (mode === "floating") return [364, 428];
         const canvasScale = Math.max(scale, .96);
-        return [Math.min(520, Math.round(476 * canvasScale)), Math.min(560, Math.round(524 * canvasScale))];
+        return [Math.min(564, Math.round(476 * canvasScale)), Math.min(620, Math.round(524 * canvasScale))];
     }
 
     document.addEventListener("alpine:init", () => {
@@ -138,7 +138,8 @@
             let previewPosition, previewSize = previewDimensions("pet", 1);
             let previewScreen = [window.innerWidth, window.innerHeight];
             let pointer = null;
-            let lastSequence = 0, resizeEpoch = 0;
+            let lastSequence = 0, lastBootId = null, resizeEpoch = 0;
+            let hitObserverFrame = 0, textScaleComp = 1;
             let resizeQueue = Promise.resolve();
             let dragRelease = Promise.resolve();
             let edgeMotion = Promise.resolve();
@@ -246,6 +247,7 @@
                     window.addEventListener("resize", this._resizeListener = () => {
                         lastHitRects = null;
                         hitRevision++;
+                        this.syncTextScaleCompensation();
                         this.queueHitRects();
                         if (this.desktopMode) return;
                         previewScreen = [window.innerWidth, window.innerHeight];
@@ -290,10 +292,17 @@
                         }
                         if (window.ResizeObserver) {
                             hitObserver = new window.ResizeObserver(() => {
-                                this.syncBubbleGeometry();
-                                this.syncHitRects();
+                                if (stopped || hitObserverFrame) return;
+                                hitObserverFrame = requestAnimationFrame(() => {
+                                    hitObserverFrame = 0;
+                                    if (stopped) return;
+                                    this.syncTextScaleCompensation();
+                                    this.syncBubbleGeometry();
+                                    this.syncHitRects();
+                                });
                             });
                         }
+                        this.syncTextScaleCompensation();
                         this.syncBubbleGeometry();
                         this.syncHitRects();
                     });
@@ -344,7 +353,7 @@
                         helloTimer, holdTimer, stareTimer, tickleTimer, chatPoseTimer, focusStartTimer]) clearTimeout(timer);
                     if (behaviorInterval !== undefined) clearInterval(behaviorInterval);
                     this.cancelBehavior();
-                    for (const frame of [dragFrame, walkFrame, wakeFrame]) cancelAnimationFrame(frame);
+                    for (const frame of [dragFrame, walkFrame, wakeFrame, hitObserverFrame]) cancelAnimationFrame(frame);
                     resolveWakeFrame?.();
                     animator?.destroy();
                     hitObserver?.disconnect();
@@ -584,8 +593,31 @@
                         this.syncHitRects();
                     });
                 },
+                syncTextScaleCompensation() {
+                    if (stopped || !this.$root) return;
+                    const root = this.$root;
+                    if (!this.desktopMode || this.platform !== "windows" || window.innerWidth <= 0 || window.innerHeight <= 0) {
+                        if (textScaleComp !== 1) {
+                            textScaleComp = 1;
+                            root.style.zoom = "";
+                            root.style.removeProperty("--panel-height");
+                        }
+                        return;
+                    }
+                    const [expectedW, expectedH] = previewDimensions(this.mode, this.petScale);
+                    const comp = Math.max(expectedW / window.innerWidth, expectedH / window.innerHeight);
+                    if (Number.isFinite(comp) && comp > 1.03 && comp < 4) {
+                        textScaleComp = comp;
+                        root.style.zoom = String(1 / comp);
+                        root.style.setProperty("--panel-height", `${expectedH}px`);
+                    } else if (textScaleComp !== 1) {
+                        textScaleComp = 1;
+                        root.style.zoom = "";
+                        root.style.removeProperty("--panel-height");
+                    }
+                },
                 syncBubbleGeometry() {
-                    if (stopped || this.mode !== "pet") return;
+                    if (stopped || !this.$root || this.mode !== "pet") return;
                     const panel = this.$root.querySelector(".panel");
                     const width = panel?.offsetWidth || 0;
                     const height = panel?.offsetHeight || 0;
@@ -619,16 +651,25 @@
                         if (hitRoot) hitObserver.observe(hitRoot);
                     }
                     if (!window.pywebview?.api?.set_hit_rects) return;
+                    this.syncTextScaleCompensation();
+                    const comp = textScaleComp > 1.03 ? textScaleComp : 1;
+                    const dpr = Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0
+                        ? window.devicePixelRatio : 1;
                     pendingHitRects = elements.filter(Boolean).map((element) => {
                         let bounds;
                         if (this.platform === "windows" && element.classList?.contains?.("panel")
                             && Number.isFinite(element.offsetWidth) && element.offsetWidth > 0 && element.offsetHeight > 0) {
-                            bounds = [element.offsetLeft, element.offsetTop, element.offsetWidth, element.offsetHeight];
+                            bounds = [
+                                element.offsetLeft / comp,
+                                element.offsetTop / comp,
+                                element.offsetWidth / comp,
+                                element.offsetHeight / comp,
+                            ];
                         } else {
                             const rect = element.getBoundingClientRect?.();
                             bounds = rect ? [rect.x, rect.y, rect.width, rect.height] : [0, 0, 0, 0];
                         }
-                        return rounded ? [...bounds, 20, 0] : bounds;
+                        return rounded ? [...bounds, 20 / comp, 0] : bounds;
                     }).filter(([, , width, height]) => width > 0 && height > 0);
                     if (hitSending) return;
                     hitSending = true;
@@ -636,10 +677,12 @@
                         while (!stopped && pendingHitRects) {
                             const rects = pendingHitRects;
                             pendingHitRects = null;
-                            const signature = JSON.stringify(rects);
+                            const currentDpr = Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0
+                                ? window.devicePixelRatio : dpr;
+                            const signature = JSON.stringify([currentDpr, rects]);
                             if (signature !== lastHitRects) {
                                 const revision = hitRevision;
-                                await nativeCall("set_hit_rects", rects);
+                                await nativeCall("set_hit_rects", rects, currentDpr);
                                 if (revision === hitRevision) lastHitRects = signature;
                             }
                         }
@@ -1087,7 +1130,11 @@
                         if (!firstLoad) this.playBehavior("character_enter");
                     }
                     if (firstLoad || this.mode !== previous.companion_mode || this.config.pet_size !== previous.pet_size) {
+                        lastHitRects = null;
+                        hitRevision++;
                         this.syncWindowSize();
+                        this.syncTextScaleCompensation();
+                        this.queueHitRects();
                         this.touchActivity();
                     }
                     if (this.config.pet_edge_cling_enabled !== previous.pet_edge_cling_enabled
@@ -1272,7 +1319,7 @@
                     }
                 },
                 get updateBusy() {
-                    return ["downloading", "verifying", "installing", "restarting", "applying"].includes(this.updateState.state);
+                    return ["downloading", "verifying", "extracting", "installing", "restarting", "applying"].includes(this.updateState.state);
                 },
                 get updateAvailableBanner() {
                     return Boolean(this.updateState.update_available && !this.updateState.ignored);
@@ -1284,6 +1331,7 @@
                     const labels = {
                         downloading: "正在下载更新…",
                         verifying: "正在验证更新…",
+                        extracting: "正在解压更新…",
                         installing: "正在安装更新…",
                         applying: "正在应用更新…",
                         restarting: "正在重启…",
@@ -1906,6 +1954,10 @@
                     socket.addEventListener("message", (message) => {
                         let frame;
                         try { frame = JSON.parse(message.data); } catch { return; }
+                        if (frame.boot_id && lastBootId && frame.boot_id !== lastBootId) {
+                            lastSequence = 0;
+                        }
+                        if (frame.boot_id) lastBootId = frame.boot_id;
                         if (frame.event === "heartbeat" || frame.seq <= lastSequence) return;
                         lastSequence = frame.seq;
                         this.handleEvent(frame);

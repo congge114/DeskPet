@@ -39,6 +39,25 @@ class ConfigIOError(RuntimeError):
         self.path = path
 
 
+_WIN_TRANSIENT_ERRNOS = frozenset({errno.EACCES, errno.EPERM})
+_WIN_TRANSIENT_WINERRORS = frozenset({5, 32})
+
+
+def _retry_win_io(action: Any, *, attempts: int = 12, base_delay: float = 0.008) -> Any:
+    """Retry transient Windows sharing/permission conflicts (e.g. concurrent reader vs os.replace)."""
+    for attempt in range(attempts):
+        try:
+            return action()
+        except OSError as exc:
+            is_transient = os.name == "nt" and (
+                exc.errno in _WIN_TRANSIENT_ERRNOS
+                or getattr(exc, "winerror", None) in _WIN_TRANSIENT_WINERRORS
+            )
+            if not is_transient or attempt == attempts - 1:
+                raise
+            time.sleep(base_delay * (attempt + 1))
+
+
 def lock_path_for(target: Path) -> Path:
     """Derive a stable lock file beside the canonical target path (independent of TMPDIR)."""
     resolved = target.resolve(strict=False)
@@ -255,7 +274,7 @@ class ConfigManager:
                 return PetSettings()
             raise self._directory_error()
         try:
-            raw = self.path.read_text(encoding="utf-8")
+            raw = _retry_win_io(lambda: self.path.read_text(encoding="utf-8-sig"))
         except FileNotFoundError:
             return PetSettings()
         except IsADirectoryError:
@@ -296,7 +315,7 @@ class ConfigManager:
                 temporary.write(settings.model_dump_json(indent=2) + "\n")
                 temporary.flush()
                 os.fsync(temporary.fileno())
-            os.replace(temporary_path, self.path)
+            _retry_win_io(lambda: os.replace(temporary_path, self.path))
             temporary_path = None
         except OSError as exc:
             raise self._write_error(exc) from None
