@@ -3,14 +3,16 @@ from __future__ import annotations
 import asyncio
 from datetime import date, datetime, timezone
 import json
-import os
+import logging
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 import time
 from typing import Any, Callable, Literal
 
 from core.config import ConfigIOError, ConfigManager, PetSettings, lock_path_for, process_file_lock
 from core.events import EventBus
+from core.fs_atomic import atomic_write_text
+
+logger = logging.getLogger(__name__)
 
 ReminderKind = Literal["water", "eye", "stretch"]
 REMINDER_KINDS: tuple[ReminderKind, ...] = ("water", "eye", "stretch")
@@ -62,12 +64,16 @@ class ReminderManager:
         lock_timeout_sec: float = 15.0,
     ) -> None:
         self._path = data_dir / "wellness.json"
+        self._snapshot = data_dir / "wellness.last-good.json"
         self._config = config
         self._bus = event_bus
         self._is_focusing = is_focusing or (lambda: False)
         self.lock_timeout_sec = lock_timeout_sec
         self._lock = asyncio.Lock()
         self._task: asyncio.Task[None] | None = None
+        self._cached_settings: PetSettings | None = None
+        self._cached_config_bytes: bytes | None = None
+        self._stats = self._default_stats()
         self._stats = self._load_stats()
         self._next_due: dict[ReminderKind, float | None] = {kind: None for kind in REMINDER_KINDS}
         self._active_reminder: dict[str, Any] | None = None
@@ -78,10 +84,23 @@ class ReminderManager:
         return lock_path_for(self._path)
 
     def _safe_load_config(self) -> PetSettings:
+        # Even an in-place edit can preserve all portable stat fields.
         try:
-            return self._config.load()
+            content = self._config.path.read_bytes()
+        except FileNotFoundError:
+            content = b""
+        except OSError:
+            content = None
+        if content is not None and self._cached_settings is not None and content == self._cached_config_bytes:
+            return self._cached_settings
+        try:
+            loaded = self._config.load()
         except ConfigIOError:
-            return PetSettings()
+            return self._cached_settings if self._cached_settings is not None else PetSettings()
+        self._cached_settings = loaded
+        self._cached_config_bytes = content
+        self._sync_schedule(loaded)
+        return loaded
 
     def _default_stats(self) -> dict[str, Any]:
         return {
@@ -110,39 +129,62 @@ class ReminderManager:
         sanitized["last_water_at"] = last_water if isinstance(last_water, str) and last_water.strip() else None
         return sanitized
 
-    def _load_stats(self) -> dict[str, Any]:
+    def _backup_corrupt_file(self) -> None:
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+        data = self._path.read_bytes()
+        for idx in range(100):
+            suffix = f".corrupt.{stamp}" if idx == 0 else f".corrupt.{stamp}.{idx}"
+            candidate = self._path.with_name(self._path.name + suffix)
+            try:
+                with candidate.open("xb") as backup:
+                    backup.write(data)
+                return
+            except FileExistsError:
+                continue
+        raise FileExistsError("无法备份损坏的健康统计文件")
+
+    def _load_stats(self, *, strict: bool = False, backup_corrupt: bool = False) -> dict[str, Any]:
         try:
             raw = json.loads(self._path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except FileNotFoundError:
             return self._default_stats()
+        except ValueError:
+            if backup_corrupt:
+                self._backup_corrupt_file()
+            fallback = self._sanitize_stats(self._stats)
+            try:
+                saved = self._sanitize_stats(json.loads(self._snapshot.read_text(encoding="utf-8")))
+            except (FileNotFoundError, ValueError):
+                return fallback
+            except OSError:
+                if strict:
+                    raise
+                return fallback
+            for key in ("water_cups_today", "eye_breaks_today", "stretch_breaks_today"):
+                saved[key] = max(saved[key], fallback[key])
+            return saved
+        except OSError:
+            if strict:
+                raise
+            return self._sanitize_stats(self._stats)
         return self._sanitize_stats(raw)
 
     def _ensure_today(self) -> None:
-        self._stats = self._load_stats()
+        self._stats = self._load_stats(strict=False, backup_corrupt=False)
 
     def _save_stats(self, stats: dict[str, Any]) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path: Path | None = None
+        content = json.dumps(stats, ensure_ascii=False, indent=2) + "\n"
+        atomic_write_text(self._path, content)
         try:
-            with NamedTemporaryFile(mode="w", encoding="utf-8", dir=self._path.parent, delete=False) as tmp:
-                tmp_path = Path(tmp.name)
-                json.dump(stats, tmp, ensure_ascii=False, indent=2)
-                tmp.write("\n")
-                tmp.flush()
-                os.fsync(tmp.fileno())
-            os.replace(tmp_path, self._path)
-            tmp_path = None
-        finally:
-            if tmp_path is not None:
-                try:
-                    tmp_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
+            atomic_write_text(self._snapshot, content)
+        except OSError:
+            # The increment already committed. Reporting failure would invite a duplicate retry.
+            logger.warning("Could not refresh wellness snapshot %s", self._snapshot, exc_info=True)
 
     def _increment_stat_locked(self, kind: ReminderKind) -> dict[str, Any]:
         try:
             with process_file_lock(self._lock_path, timeout_sec=self.lock_timeout_sec):
-                stats = self._load_stats()
+                stats = self._load_stats(strict=True, backup_corrupt=True)
                 if kind == "water":
                     stats["water_cups_today"] = stats["water_cups_today"] + 1
                     stats["last_water_at"] = _iso_now()
@@ -160,8 +202,8 @@ class ReminderManager:
             ) from None
         except OSError as exc:
             raise ConfigIOError(
-                f"无法写入健康统计文件 {self._path} 或锁文件 {self._lock_path}（{exc.strerror or exc.__class__.__name__}）。"
-                f"请检查目录 {self._path.parent} 的写入权限后重试，原有统计保持不变，无需重装。",
+                f"无法读写健康统计文件 {self._path} 或锁文件 {self._lock_path}（{exc.strerror or exc.__class__.__name__}）。"
+                f"请检查文件及目录 {self._path.parent} 的读写权限后重试，原有统计保持不变，无需重装。",
                 self._path,
             ) from None
 
@@ -230,7 +272,6 @@ class ReminderManager:
 
     async def check_due(self, now: float | None = None) -> dict[str, Any] | None:
         async with self._lock:
-            self._ensure_today()
             settings = self._safe_load_config()
             current = time.monotonic() if now is None else now
             if settings.reminder_mute_during_focus and self._is_focusing():
@@ -285,5 +326,7 @@ class ReminderManager:
 
     async def on_config_updated(self, settings: PetSettings) -> None:
         async with self._lock:
+            self._cached_settings = settings
+            self._cached_config_bytes = None
             self._sync_schedule(settings, reset_missing=False)
             await self._bus.publish("reminder.updated", self.status())

@@ -9,6 +9,16 @@
     void catalog;
     const SIZE = 384;
     const FRAME_MS = 1000 / 60;
+    const IDLE_FRAME_MS = 1000 / 28;
+    const CALM_POSES = new Set([
+        "idle", "edge_left", "edge_right", "edge_top", "edge_bottom",
+        "s_asleep", "s_sleepy", "s_nap",
+    ]);
+    const SLEEP_POSES = new Set(["s_asleep", "s_sleepy", "s_nap"]);
+    const CALM_POS_EPS = 0.004;
+    const CALM_VEL_EPS = 0.03;
+    const SLEEP_POS_EPS = 0.015;
+    const SLEEP_VEL_EPS = 0.12;
     const TRANSITION_SECONDS = .34;
     const BLINK_MIN_SECONDS = 4.0;
     const BLINK_MAX_SECONDS = 8.0;
@@ -508,6 +518,10 @@
             this.active = options.active !== false;
             this.paused = false;
             this.frame = null;
+            this.lastFrame = null;
+            this.nextFrame = null;
+            this.lastFrameMs = null;
+            this.lastTargets = null;
             this.getPointer = options.getPointer;
             this.pointer = { x: 0, y: 0 };
             this.dragVelocity = { x: 0, y: 0 };
@@ -538,21 +552,69 @@
             this.onFrame = (now) => {
                 this.frame = null;
                 if (!this.active) return;
-                // rAF follows the display. Cap production work at 60 fps on high-refresh panels.
-                if (this.nextFrame == null || now >= this.nextFrame - 1) {
-                    const elapsed = this.lastFrame == null ? FRAME_MS : now - this.lastFrame;
+                // rAF follows the display. Cap active animation at 60 fps and throttle calm steady-state idle to ~28 fps.
+                const frameMs = this.targetFrameMs();
+                const dueAt = this.nextFrame != null && this.lastFrame != null
+                    ? Math.min(this.nextFrame, this.lastFrame + frameMs)
+                    : this.nextFrame;
+                if (dueAt == null || now >= dueAt - 1) {
+                    const elapsed = this.lastFrame == null ? frameMs : Math.max(0, now - this.lastFrame);
                     this.lastFrame = now;
-                    const deadline = this.nextFrame ?? now;
-                    this.nextFrame = deadline + FRAME_MS * Math.max(1, Math.floor((now + 1 - deadline) / FRAME_MS) + 1);
                     this.advance(elapsed / 1000);
                     this.draw();
+                    const nextFrameMs = this.targetFrameMs();
+                    const deadline = this.nextFrame != null && this.lastFrameMs === nextFrameMs ? this.nextFrame : now;
+                    this.lastFrameMs = nextFrameMs;
+                    this.nextFrame = deadline + nextFrameMs * Math.max(1, Math.floor((now + 1 - deadline) / nextFrameMs) + 1);
                 }
                 if (!this.reducedMotion || this.transition) this.invalidate();
-                else this.lastFrame = this.nextFrame = null;
+                else this.lastFrame = this.nextFrame = this.lastFrameMs = null;
             };
 
             this.setState({ characterId: options.characterId, pose: options.mood ?? "idle" });
             for (const id of Object.keys(art.PET_CHARACTERS)) preloadCharacter(id);
+        }
+
+        isCalmState() {
+            if (!this.state || this.reducedMotion || this.paused) return false;
+            if (this.transition || this.clickFeedback || this.dropRebound || this.hovering) return false;
+            if (this.dust.length || this.sparks.length || this.drool.drops.length || this.drool.ripples.length) return false;
+            if (Math.abs(this.dragVelocity.x) > 1 || Math.abs(this.dragVelocity.y) > 1) return false;
+            const { pose, motion, speaking, runPhase, edgeMood } = this.state;
+            if (speaking || (runPhase && runPhase !== "idle")) return false;
+            if (edgeMood && edgeMood !== "sleep") return false;
+            if (!CALM_POSES.has(pose)) return false;
+            if (pose === "idle" && motion !== "bob") return false;
+            if (pose.startsWith("edge_") && motion !== "edge") return false;
+            if (!this.lastTargets) return false;
+            const sampled = this.getPointer?.();
+            const pointerX = normalize(sampled?.x ?? this.pointer.x);
+            const pointerY = normalize(sampled?.y ?? this.pointer.y);
+            if (Math.abs(pointerX - this.rig.pointerX.value) > CALM_POS_EPS
+                || Math.abs(pointerY - this.rig.pointerY.value) > CALM_POS_EPS) return false;
+            const isSleep = SLEEP_POSES.has(pose);
+            const posEps = isSleep ? SLEEP_POS_EPS : CALM_POS_EPS;
+            const velEps = isSleep ? SLEEP_VEL_EPS : CALM_VEL_EPS;
+            for (const key of Object.keys(channelDefaults)) {
+                const channel = this.rig[key];
+                const target = this.lastTargets[key];
+                if (!channel || !Number.isFinite(target)) return false;
+                if (Math.abs(channel.value - target) > posEps || Math.abs(channel.velocity) > velEps) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        targetFrameMs() {
+            return this.isCalmState() ? IDLE_FRAME_MS : FRAME_MS;
+        }
+
+        wakeFrameCadence() {
+            // Repeated input must not reset the 60 Hz deadline on high-refresh displays.
+            if (this.lastFrameMs === FRAME_MS) return;
+            this.nextFrame = null;
+            this.lastFrameMs = null;
         }
 
         resetDrool() {
@@ -561,7 +623,7 @@
 
         invalidate() {
             if (!this.active || !this.ctx || this.frame != null) return;
-            if (this.reducedMotion) this.draw();
+            if (this.reducedMotion || typeof root.requestAnimationFrame !== "function") this.draw();
             else this.frame = root.requestAnimationFrame(this.onFrame);
         }
 
@@ -573,9 +635,10 @@
 
         pause() {
             if (!this.ctx) return;
-            if (this.frame != null) root.cancelAnimationFrame(this.frame);
+            if (this.frame != null) root.cancelAnimationFrame?.(this.frame);
             this.frame = null;
-            this.lastFrame = this.nextFrame = null;
+            this.lastFrame = this.nextFrame = this.lastFrameMs = null;
+            this.lastTargets = null;
             this.active = false;
             this.paused = true;
             this.transition = this.clickFeedback = this.dropRebound = null;
@@ -594,6 +657,7 @@
             this.active = true;
             this.paused = false;
             this.poseTime = 0;
+            this.wakeFrameCadence();
             this.scheduleNextBlink();
             this.invalidate();
         }
@@ -605,11 +669,14 @@
             this.dust.length = 0;
             this.sparks.length = 0;
             if (this.reducedMotion) {
-                if (this.frame != null) root.cancelAnimationFrame(this.frame);
+                if (this.frame != null) root.cancelAnimationFrame?.(this.frame);
                 this.frame = null;
-                this.lastFrame = this.nextFrame = null;
+                this.lastFrame = this.nextFrame = this.lastFrameMs = null;
                 this.transition = this.clickFeedback = this.dropRebound = null;
-            } else this.scheduleNextBlink();
+            } else {
+                this.wakeFrameCadence();
+                this.scheduleNextBlink();
+            }
             this.invalidate();
         }
 
@@ -623,6 +690,7 @@
                 elapsed: 0, duration: CLICK_FEEDBACK_SECONDS,
                 pose: character?.clickPose ?? (character?.isCustom ? null : "chat"),
             };
+            this.wakeFrameCadence();
             this.invalidate();
         }
 
@@ -636,15 +704,29 @@
                     ? Math.max(0, this.blinkAt - this.time) : null,
                 clickFeedbackActive: Boolean(this.clickFeedback), dropReboundActive: Boolean(this.dropRebound),
                 frameRunning: this.frame != null,
+                calmIdle: this.isCalmState(),
+                targetFps: this.active && !this.reducedMotion ? Math.round(1000 / this.targetFrameMs()) : 0,
             };
         }
 
-        setPointer(x, y) { this.pointer = { x: normalize(x), y: normalize(y) }; }
+        setPointer(x, y) {
+            const nextX = normalize(x);
+            const nextY = normalize(y);
+            if (nextX !== this.pointer.x || nextY !== this.pointer.y) this.wakeFrameCadence();
+            this.pointer = { x: nextX, y: nextY };
+        }
 
-        setHover(active) { this.hovering = Boolean(active); }
+        setHover(active) {
+            const next = Boolean(active);
+            if (next !== this.hovering && next) this.wakeFrameCadence();
+            this.hovering = next;
+        }
 
         setDragVelocity(vx, vy) {
-            this.dragVelocity = { x: clamp(vx || 0, -1800, 1800), y: clamp(vy || 0, -1800, 1800) };
+            const nextX = clamp(vx || 0, -1800, 1800);
+            const nextY = clamp(vy || 0, -1800, 1800);
+            if (Math.abs(nextX) > 1 || Math.abs(nextY) > 1) this.wakeFrameCadence();
+            this.dragVelocity = { x: nextX, y: nextY };
         }
 
         setState(update) {
@@ -710,6 +792,7 @@
                 this.scheduleNextBlink();
                 this.resetDrool();
             }
+            if (changed || !this.isCalmState()) this.wakeFrameCadence();
             this.invalidate();
         }
 
@@ -984,6 +1067,7 @@
             const hasTail = art.PET_CHARACTERS[this.state.characterId].tailSprite;
             if (hasTail) targets.tailLag = this.rig.tilt.value;
             targets.shadowScale = clamp(1 + 2.3 * targets.offsetY, .48, 1.15);
+            this.lastTargets = targets;
             for (const key of Object.keys(channelDefaults)) {
                 if (key === "spin" && lib?.targets.spin !== undefined) {
                     this.rig.spin = { value: targets.spin, velocity: 0 };
@@ -1010,6 +1094,7 @@
         }
 
         spawnSparks(colors, count, delay = 0) {
+            this.wakeFrameCadence();
             for (let i = 0; i < count; i++) {
                 const angle = i * Math.PI * 2 / count;
                 this.sparks.push({
@@ -1022,6 +1107,7 @@
         }
 
         spawnDust(x) {
+            this.wakeFrameCadence();
             for (let i = -1; i <= 1; i++) this.dust.push({ x: x + i * .025, vx: i * .12, age: 0 });
         }
 
@@ -1479,6 +1565,7 @@
 
     const api = {
         PetCanvasAnimator, preloadCharacter, drawDeformedSprite, springStep, computeTransitionBlend, stepDroolPhysics, computeDoubleJumpArc,
+        FRAME_MS, IDLE_FRAME_MS,
         BLINK_MIN_SECONDS, BLINK_MAX_SECONDS, BLINK_DURATION_SECONDS, CLICK_FEEDBACK_SECONDS, DROP_REBOUND_SECONDS, TAIL_LAG_SECONDS,
     };
     if (typeof window !== "undefined") window.DeskPetAnimator = api;

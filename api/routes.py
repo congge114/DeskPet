@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field, ValidationError
 from core.ai_chat import AIChatService
 from core.autostart import AutoStartError, AutoStartManager
 from core.character_packs import BUILTIN_CHARACTER_IDS, CharacterPackManager, MAX_SINGLE_IMAGE_BYTES, MAX_ZIP_BYTES
-from core.config import ConfigManager, PetSettings
+from core.config import ConfigIOError, ConfigManager, PetSettings
 from core.events import EventBus
 from core.pomodoro import PomodoroManager, PomodoroPhase
 from core.reminders import ReminderKind, ReminderManager
@@ -471,6 +471,8 @@ async def create_character_pack(
         )
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
+    except (OSError, TimeoutError) as exc:
+        raise ConfigIOError(f"无法保存自定义角色包：{exc}", services.character_packs.root) from None
     packs = await asyncio.to_thread(services.character_packs.list_packs)
     await services.event_bus.publish("characters.updated", {"custom_packs": packs})
     return pack
@@ -493,6 +495,8 @@ async def import_character_pack(
         pack = await asyncio.to_thread(services.character_packs.import_zip, file.filename or "pack.zip", content)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
+    except (OSError, TimeoutError) as exc:
+        raise ConfigIOError(f"无法导入自定义角色包：{exc}", services.character_packs.root) from None
     packs = await asyncio.to_thread(services.character_packs.list_packs)
     await services.event_bus.publish("characters.updated", {"custom_packs": packs})
     return pack
@@ -506,6 +510,8 @@ async def delete_character_pack(request: Request, pack_id: str) -> dict[str, Any
         deleted = await asyncio.to_thread(services.character_packs.delete_pack, pack_id)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
+    except (OSError, TimeoutError) as exc:
+        raise ConfigIOError(f"无法删除自定义角色包：{exc}", services.character_packs.root) from None
     if not deleted:
         raise HTTPException(404, "Character pack not found")
     async with services.config_update_lock:

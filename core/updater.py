@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import hmac
 import inspect
+import logging
 import os
 import platform
 import re
@@ -27,6 +28,8 @@ import httpx
 from pydantic import BaseModel
 
 from core.version import APP_VERSION, GITHUB_RELEASES_WEB, GITHUB_REPO, is_newer_version, normalize_version
+
+logger = logging.getLogger(__name__)
 
 MAX_ASSET_BYTES = 300 * 1024**2
 MAX_EXTRACTED_BYTES = 1024**3
@@ -236,7 +239,7 @@ set -eu
 TARGET_APP={shlex.quote(str(target_path))}
 SOURCE_APP={shlex.quote(str(extracted_path))}
 STAGING={shlex.quote(str(staging_dir))}
-trap 'rm -f -- "$0"' EXIT
+trap 'rm -rf -- "$STAGING"; rm -f -- "$0"' EXIT
 count=0
 while kill -0 {int(pid)} 2>/dev/null; do
     [ "$count" -lt 150 ] || exit 1
@@ -246,18 +249,23 @@ done
 PARENT=$(dirname "$TARGET_APP")
 BACKUP="$PARENT/.deskpet-backup.$$"
 WORK=$(mktemp -d "$PARENT/.deskpet-update.XXXXXXXX")
-trap 'rm -rf -- "$WORK"; rm -f -- "$0"' EXIT
+trap 'rm -rf -- "$WORK" "$STAGING"; rm -f -- "$0"' EXIT
 /usr/bin/ditto "$SOURCE_APP" "$WORK/DeskPet.app"
 /usr/bin/xattr -dr com.apple.quarantine "$WORK/DeskPet.app" 2>/dev/null || true
-[ ! -e "$BACKUP" ] && [ ! -L "$BACKUP" ]
+if [ -e "$BACKUP" ] || [ -L "$BACKUP" ]; then exit 1; fi
 mv -- "$TARGET_APP" "$BACKUP"
 if ! mv -- "$WORK/DeskPet.app" "$TARGET_APP"; then
     mv -- "$BACKUP" "$TARGET_APP"
     /usr/bin/open "$TARGET_APP"
     exit 1
 fi
-rm -rf -- "$BACKUP" "$STAGING"
-/usr/bin/open "$TARGET_APP"
+if ! /usr/bin/open "$TARGET_APP"; then
+    mv -- "$TARGET_APP" "$WORK/failed.app"
+    mv -- "$BACKUP" "$TARGET_APP"
+    /usr/bin/open "$TARGET_APP" || true
+    exit 1
+fi
+rm -rf -- "$BACKUP"
 """
 
 
@@ -581,9 +589,34 @@ class AppUpdater:
         if not hmac.compare_digest(digest.hexdigest(), status.asset_sha256):
             raise ValueError("更新包 SHA-256 校验失败")
 
+    async def _stop_helper(self, helper, *, timeout: float = 5.0) -> bool:
+        try:
+            helper.terminate()
+        except OSError:
+            pass
+        try:
+            await asyncio.to_thread(helper.wait, timeout)
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+        if helper.poll() is not None:
+            return True
+        try:
+            helper.kill()
+        except OSError:
+            pass
+        try:
+            await asyncio.to_thread(helper.wait, timeout)
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+        if helper.poll() is not None:
+            return True
+        logger.warning("Update helper process did not exit after terminate/kill; skipping staging cleanup")
+        return False
+
     async def _install(self, status, target, callback):
         staging = None
         helper = None
+        can_cleanup_staging = True
         try:
             self._data_dir.mkdir(parents=True, exist_ok=True)
             staging = Path(tempfile.mkdtemp(prefix="update-", dir=self._data_dir)).resolve()
@@ -599,10 +632,12 @@ class AppUpdater:
                 await asyncio.gather(extraction, return_exceptions=True)
                 raise
             helper = launch_update_helper(target, extracted, staging)
+            can_cleanup_staging = False
             await self._publish(state="installing")
             await asyncio.sleep(0.25)
             if helper.poll() is not None:
                 helper = None
+                can_cleanup_staging = True
                 raise ValueError("更新助手启动失败")
             if callback:
                 if inspect.iscoroutinefunction(callback):
@@ -613,11 +648,11 @@ class AppUpdater:
                     await result
         except Exception as error:
             if helper is not None:
-                helper.terminate()
+                can_cleanup_staging = await self._stop_helper(helper)
                 helper = None
             await self._publish(state="error", error=self._error_text(error))
         finally:
-            if staging is not None and helper is None:
+            if staging is not None and can_cleanup_staging:
                 await asyncio.to_thread(shutil.rmtree, staging, True)
 
     async def close(self):

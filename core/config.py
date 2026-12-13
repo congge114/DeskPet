@@ -8,7 +8,6 @@ import logging
 import os
 from pathlib import Path
 import re
-from tempfile import NamedTemporaryFile
 from threading import RLock
 import time
 from typing import Any, Literal
@@ -26,6 +25,7 @@ except ImportError:  # pragma: no cover - POSIX
 
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
+from core.fs_atomic import atomic_replace, atomic_write_text
 from core.paths import get_settings_path
 
 logger = logging.getLogger(__name__)
@@ -203,7 +203,7 @@ class ConfigManager:
                     if self.path.is_dir():
                         self.path.rename(candidate)
                     else:
-                        os.replace(self.path, candidate)
+                        atomic_replace(self.path, candidate)
                     return candidate
                 except OSError:
                     return None
@@ -244,8 +244,23 @@ class ConfigManager:
             self.path,
         )
 
-    def _load_unlocked(self) -> PetSettings:
+    def _recover_corrupt_under_lock(self, *, is_dir: bool = False) -> PetSettings:
+        try:
+            with process_file_lock(self._lock_path, timeout_sec=self.lock_timeout_sec):
+                return self._load_unlocked(locked=True)
+        except ConfigIOError:
+            raise
+        except TimeoutError as exc:
+            raise self._lock_error(exc) from None
+        except OSError as exc:
+            if is_dir:
+                raise self._directory_error() from None
+            raise self._lock_error(exc) from None
+
+    def _load_unlocked(self, *, locked: bool = False) -> PetSettings:
         if self.path.is_dir():
+            if not locked:
+                return self._recover_corrupt_under_lock(is_dir=True)
             backup = self._backup_corrupt_file("dir-backup")
             if backup is not None:
                 logger.warning(
@@ -259,6 +274,8 @@ class ConfigManager:
         except FileNotFoundError:
             return PetSettings()
         except IsADirectoryError:
+            if not locked:
+                return self._recover_corrupt_under_lock(is_dir=True)
             backup = self._backup_corrupt_file("dir-backup")
             if backup is not None:
                 logger.warning(
@@ -268,7 +285,11 @@ class ConfigManager:
                 return PetSettings()
             raise self._directory_error() from None
         except UnicodeDecodeError as exc:
+            if not locked:
+                return self._recover_corrupt_under_lock()
             backup = self._backup_corrupt_file()
+            if backup is None:
+                raise ConfigIOError(f"无法备份损坏的配置文件 {self.path}，已保留原文件。", self.path) from None
             logger.warning("Corrupt settings file %s backed up to %s (%s); using defaults", self.path, backup, exc)
             return PetSettings()
         except OSError as exc:
@@ -276,7 +297,11 @@ class ConfigManager:
         try:
             return PetSettings.model_validate_json(raw)
         except (ValidationError, ValueError) as exc:
+            if not locked:
+                return self._recover_corrupt_under_lock()
             backup = self._backup_corrupt_file()
+            if backup is None:
+                raise ConfigIOError(f"无法备份损坏的配置文件 {self.path}，已保留原文件。", self.path) from None
             logger.warning("Invalid settings file %s backed up to %s (%s); using defaults", self.path, backup, exc)
             return PetSettings()
 
@@ -286,34 +311,18 @@ class ConfigManager:
             if backup is None:
                 raise self._directory_error()
             logger.warning("Settings path %s was a directory; preserved as %s before saving", self.path, backup)
-        temporary_path: Path | None = None
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            with NamedTemporaryFile(
-                mode="w", encoding="utf-8", dir=self.path.parent, delete=False
-            ) as temporary:
-                temporary_path = Path(temporary.name)
-                temporary.write(settings.model_dump_json(indent=2) + "\n")
-                temporary.flush()
-                os.fsync(temporary.fileno())
-            os.replace(temporary_path, self.path)
-            temporary_path = None
+            atomic_write_text(self.path, settings.model_dump_json(indent=2) + "\n")
         except OSError as exc:
             raise self._write_error(exc) from None
-        finally:
-            if temporary_path is not None:
-                try:
-                    temporary_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
         return settings
 
-    def _preview_update_unlocked(self, patch: dict[str, Any]) -> PetSettings:
+    def _preview_update_unlocked(self, patch: dict[str, Any], *, locked: bool = False) -> PetSettings:
         filtered = {
             key: value for key, value in patch.items()
             if key != "ai_api_key" or value is not None
         }
-        merged = self._load_unlocked().model_dump() | filtered
+        merged = self._load_unlocked(locked=locked).model_dump() | filtered
         return PetSettings.model_validate(merged)
 
     def load(self) -> PetSettings:
@@ -334,13 +343,13 @@ class ConfigManager:
 
     def preview_update(self, patch: dict[str, Any]) -> PetSettings:
         with self._lock:
-            return self._preview_update_unlocked(patch)
+            return self._preview_update_unlocked(patch, locked=False)
 
     def update(self, patch: dict[str, Any]) -> PetSettings:
         with self._lock:
             try:
                 with process_file_lock(self._lock_path, timeout_sec=self.lock_timeout_sec):
-                    updated = self._preview_update_unlocked(patch)
+                    updated = self._preview_update_unlocked(patch, locked=True)
                     return self._save_unlocked(updated)
             except (ConfigIOError, ValidationError):
                 raise

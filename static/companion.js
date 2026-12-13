@@ -1,6 +1,13 @@
 (() => {
     "use strict";
 
+    const requestFrame = (callback) => typeof requestAnimationFrame === "function"
+        ? requestAnimationFrame(callback)
+        : setTimeout(() => callback(performance.now()), 16);
+    const cancelFrame = (id) => {
+        if (typeof requestAnimationFrame !== "function") clearTimeout(id);
+        else if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(id);
+    };
     const art = window.DeskPetArt;
     const behavior = window.DeskPetBehavior;
     const WALK_SPEED_PX_PER_SEC = 210;
@@ -305,7 +312,7 @@
                     this.scheduleIdleAction();
                     this.touchActivity();
                     this.tickBehavior();
-                    if (behavior && !stopped) behaviorInterval = setInterval(() => this.tickBehavior(), 15000);
+                    this.startBehaviorTimer();
                 },
 
                 async loadInitialState() {
@@ -342,9 +349,9 @@
                         patHoverTimer, patTimer, chatterTimer, interactTimer, edgeTimer, peekTimer, peekEndTimer,
                         autoCollapseTimer, blurTimer, panelCloseTimer, patComboTimer, this.updateCheckTimer,
                         helloTimer, holdTimer, stareTimer, tickleTimer, chatPoseTimer, focusStartTimer]) clearTimeout(timer);
-                    if (behaviorInterval !== undefined) clearInterval(behaviorInterval);
+                    this.stopBehaviorTimer();
                     this.cancelBehavior();
-                    for (const frame of [dragFrame, walkFrame, wakeFrame]) cancelAnimationFrame(frame);
+                    for (const frame of [dragFrame, walkFrame, wakeFrame]) cancelFrame(frame);
                     resolveWakeFrame?.();
                     animator?.destroy();
                     hitObserver?.disconnect();
@@ -511,6 +518,21 @@
                     });
                     animator.setActive(!animationsPaused);
                 },
+                stopBehaviorTimer() {
+                    if (behaviorInterval !== undefined) {
+                        if (typeof clearInterval === "function") clearInterval(behaviorInterval);
+                        behaviorInterval = undefined;
+                    }
+                },
+                startBehaviorTimer() {
+                    if (!behavior || stopped || animationsPaused || document.hidden || this.mode !== "pet"
+                        || (this.desktopMode && !this.companionVisible) || typeof setInterval !== "function") {
+                        this.stopBehaviorTimer();
+                        return;
+                    }
+                    if (behaviorInterval !== undefined) return;
+                    behaviorInterval = setInterval(() => this.tickBehavior(), 15000);
+                },
                 syncAnimationVisibility() {
                     if (stopped) return;
                     const shouldResetEdge = this.mode !== "pet" || (this.desktopMode && !this.companionVisible);
@@ -526,6 +548,7 @@
                     this.clearPat();
                 },
                 pauseAnimations({ resetEdge = true } = {}) {
+                    this.stopBehaviorTimer();
                     this.cancelBehavior();
                     const keepEdgeCling = !resetEdge && this.edgeState === "clinging" && Boolean(this.edgeSide);
                     if (animationsPaused) {
@@ -547,8 +570,8 @@
                     patReadyAt = 0;
                     petHovered = peekHeld = false;
                     ++walkEpoch;
-                    cancelAnimationFrame(walkFrame);
-                    cancelAnimationFrame(wakeFrame);
+                    cancelFrame(walkFrame);
+                    cancelFrame(wakeFrame);
                     resolveWakeFrame?.();
                     if (keepEdgeCling) {
                         this.walkFacing = null;
@@ -561,8 +584,13 @@
                     animator?.pause?.();
                 },
                 resumeAnimations() {
-                    if (!animationsPaused) return;
+                    if (!animationsPaused) {
+                        this.startBehaviorTimer();
+                        return;
+                    }
                     animationsPaused = false;
+                    this.tickBehavior();
+                    this.startBehaviorTimer();
                     this.syncAnimator();
                     if (this.edgeState === "clinging" && this.edgeSide) {
                         this.schedulePeek();
@@ -1540,9 +1568,9 @@
                                     return;
                                 }
                             }
-                            if (valid()) walkFrame = requestAnimationFrame(step);
+                            if (valid()) walkFrame = requestFrame(step);
                         };
-                        walkFrame = requestAnimationFrame(step);
+                        walkFrame = requestFrame(step);
                     } catch (error) {
                         if (valid()) this.edgeMoveFailed(error);
                     }
@@ -1550,7 +1578,7 @@
                 async enterEdgeCling(side, coord) {
                     const epoch = ++walkEpoch;
                     const valid = () => !stopped && epoch === walkEpoch;
-                    cancelAnimationFrame(walkFrame);
+                    cancelFrame(walkFrame);
                     clearTimeout(edgeTimer);
                     this.edgeState = "walking";
                     this.edgeSide = side;
@@ -1608,7 +1636,7 @@
                     do {
                         const time = duration === 0 ? start : await new Promise((resolve) => {
                             resolveWakeFrame = resolve;
-                            wakeFrame = requestAnimationFrame(resolve);
+                            wakeFrame = requestFrame(resolve);
                         });
                         resolveWakeFrame = null;
                         if (stopped || animationsPaused || epoch !== walkEpoch) return;
@@ -1624,7 +1652,7 @@
                 },
                 async leaveEdgeCling({ openBubble = false, hop = true } = {}) {
                     ++walkEpoch;
-                    cancelAnimationFrame(walkFrame);
+                    cancelFrame(walkFrame);
                     clearTimeout(peekTimer);
                     clearTimeout(peekEndTimer);
                     const side = this.edgeSide;
@@ -1761,7 +1789,7 @@
                 queueDrag(drag) {
                     if (drag.framePending || drag.motion) return;
                     drag.framePending = true;
-                    dragFrame = requestAnimationFrame(async () => {
+                    dragFrame = requestFrame(async () => {
                         drag.framePending = false;
                         const version = drag.version;
                         drag.motion = drag.ready.then((origin) => {
@@ -1809,7 +1837,7 @@
                     pointer = null;
                     clearTimeout(holdTimer);
                     this.holding = false;
-                    cancelAnimationFrame(dragFrame);
+                    cancelFrame(dragFrame);
                     try { drag.cleanup?.(); } catch {}
                     drag.cleanup = null;
                     try {

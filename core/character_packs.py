@@ -1,16 +1,25 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 import io
 import json
-import os
+import logging
 from pathlib import Path
 import re
 import shutil
 import struct
-from tempfile import NamedTemporaryFile
+import tempfile
+from threading import RLock
 from typing import Any
+from uuid import uuid4
 import zipfile
 import zlib
+
+from core.config import lock_path_for, process_file_lock
+from core.fs_atomic import atomic_replace, atomic_write_text
+
+logger = logging.getLogger(__name__)
 
 BUILTIN_CHARACTER_IDS = frozenset({"codex", "gemini", "claude"})
 PACK_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{1,31}$")
@@ -91,8 +100,11 @@ def _normalize_lines(raw_lines: Any, name: str) -> dict[str, list[str]]:
 
 
 class CharacterPackManager:
-    def __init__(self, data_dir: Path) -> None:
+    def __init__(self, data_dir: Path, *, lock_timeout_sec: float = 15.0) -> None:
         self.root = data_dir / "characters"
+        self.lock_timeout_sec = lock_timeout_sec
+        self._lock_guard = RLock()
+        self._pack_locks: dict[str, RLock] = {}
         try:
             self.root.mkdir(parents=True, exist_ok=True)
         except OSError:
@@ -105,19 +117,71 @@ class CharacterPackManager:
             raise ValueError("Invalid character pack path")
         return target
 
+    @contextmanager
+    def _pack_lock(self, pack_id: str) -> Iterator[Path]:
+        validated = _validate_pack_id(pack_id)
+        pack_dir = self._pack_dir(validated)
+        with self._lock_guard:
+            in_proc = self._pack_locks.setdefault(validated, RLock())
+        with in_proc:
+            with process_file_lock(lock_path_for(pack_dir), timeout_sec=self.lock_timeout_sec):
+                yield pack_dir
+
     def _write_manifest(self, pack_dir: Path, manifest: dict[str, Any]) -> None:
-        tmp_path: Path | None = None
-        try:
-            with NamedTemporaryFile(mode="w", encoding="utf-8", dir=pack_dir, delete=False) as tmp:
-                tmp_path = Path(tmp.name)
-                json.dump(manifest, tmp, ensure_ascii=False, indent=2)
-                tmp.write("\n")
-                tmp.flush()
-                os.fsync(tmp.fileno())
-            os.replace(tmp_path, pack_dir / "manifest.json")
-        finally:
-            if tmp_path is not None:
-                tmp_path.unlink(missing_ok=True)
+        atomic_write_text(
+            pack_dir / "manifest.json",
+            json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+        )
+
+    def _commit_pack_dir(
+        self,
+        validated_id: str,
+        validated_sprites: dict[str, tuple[str, bytes]],
+        manifest: dict[str, Any],
+    ) -> dict[str, Any]:
+        with self._pack_lock(validated_id) as pack_dir:
+            self.root.mkdir(parents=True, exist_ok=True)
+            staging_dir: Path | None = Path(
+                tempfile.mkdtemp(prefix=f".{validated_id}.staging-", dir=self.root)
+            )
+            backup_dir: Path | None = None
+            swapped_out = False
+            try:
+                sprite_map: dict[str, str] = {}
+                for pose, (filename, data) in validated_sprites.items():
+                    (staging_dir / filename).write_bytes(data)
+                    sprite_map[pose] = filename
+                committed_manifest = {**manifest, "sprites": sprite_map}
+                result = self._serialize_pack(committed_manifest)
+                self._write_manifest(staging_dir, committed_manifest)
+
+                if pack_dir.exists():
+                    backup_dir = self.root / f".{validated_id}.backup-{uuid4().hex[:8]}"
+                    if backup_dir.exists() or backup_dir.is_symlink():
+                        raise FileExistsError(str(backup_dir))
+                    atomic_replace(pack_dir, backup_dir)
+                    swapped_out = True
+                atomic_replace(staging_dir, pack_dir)
+                staging_dir = None
+                return result
+            except Exception:
+                if swapped_out and backup_dir is not None and backup_dir.exists() and not pack_dir.exists():
+                    try:
+                        atomic_replace(backup_dir, pack_dir)
+                        backup_dir = None
+                    except OSError:
+                        logger.error(
+                            "Failed to rollback character pack %s from %s",
+                            pack_dir,
+                            backup_dir,
+                            exc_info=True,
+                        )
+                raise
+            finally:
+                if staging_dir is not None and staging_dir.exists():
+                    shutil.rmtree(staging_dir, ignore_errors=True)
+                if swapped_out and staging_dir is None and backup_dir is not None:
+                    shutil.rmtree(backup_dir, ignore_errors=True)
 
     def _serialize_pack(self, manifest: dict[str, Any]) -> dict[str, Any]:
         pack_id = manifest["id"]
@@ -209,15 +273,6 @@ class CharacterPackManager:
         if "idle" not in validated_sprites:
             raise ValueError("主立绘（idle）格式无效，仅支持 PNG 或 WebP")
 
-        pack_dir = self._pack_dir(validated_id)
-        if pack_dir.exists():
-            shutil.rmtree(pack_dir)
-        pack_dir.mkdir(parents=True, exist_ok=True)
-        sprite_map: dict[str, str] = {}
-        for pose, (filename, data) in validated_sprites.items():
-            (pack_dir / filename).write_bytes(data)
-            sprite_map[pose] = filename
-
         lines = _normalize_lines({"greeting": [greeting]} if greeting.strip() else None, cleaned_name)
         manifest = {
             "id": validated_id,
@@ -227,11 +282,10 @@ class CharacterPackManager:
             "accent": validated_accent,
             "system_prompt": system_prompt.strip()[:600],
             "mouth": {"x": 50.0, "y": 46.0},
-            "sprites": sprite_map,
+            "sprites": {pose: filename for pose, (filename, _) in validated_sprites.items()},
             "lines": lines,
         }
-        self._write_manifest(pack_dir, manifest)
-        return self._serialize_pack(manifest)
+        return self._commit_pack_dir(validated_id, validated_sprites, manifest)
 
     def import_zip(self, filename: str, content: bytes) -> dict[str, Any]:
         if len(content) > MAX_ZIP_BYTES:
@@ -317,15 +371,6 @@ class CharacterPackManager:
                 raise ValueError(f"立绘 {pose} 不是合法的 PNG/WebP 图片")
             validated_sprites[pose] = (f"{pose}{detected_ext}", data)
 
-        pack_dir = self._pack_dir(pack_id)
-        if pack_dir.exists():
-            shutil.rmtree(pack_dir)
-        pack_dir.mkdir(parents=True, exist_ok=True)
-        sprite_map: dict[str, str] = {}
-        for pose, (fname, data) in validated_sprites.items():
-            (pack_dir / fname).write_bytes(data)
-            sprite_map[pose] = fname
-
         mouth_raw = manifest_raw.get("mouth") if isinstance(manifest_raw.get("mouth"), dict) else {}
         mx = float(mouth_raw.get("x", 50.0)) if isinstance(mouth_raw.get("x"), (int, float)) else 50.0
         my = float(mouth_raw.get("y", 46.0)) if isinstance(mouth_raw.get("y"), (int, float)) else 46.0
@@ -337,18 +382,17 @@ class CharacterPackManager:
             "accent": accent,
             "system_prompt": str(manifest_raw.get("system_prompt") or "").strip()[:600],
             "mouth": {"x": max(0.0, min(100.0, mx)), "y": max(0.0, min(100.0, my))},
-            "sprites": sprite_map,
+            "sprites": {pose: fname for pose, (fname, _) in validated_sprites.items()},
             "lines": _normalize_lines(manifest_raw.get("lines"), name),
         }
-        self._write_manifest(pack_dir, manifest)
-        return self._serialize_pack(manifest)
+        return self._commit_pack_dir(pack_id, validated_sprites, manifest)
 
     def delete_pack(self, pack_id: str) -> bool:
-        pack_dir = self._pack_dir(pack_id)
-        if not pack_dir.is_dir():
-            return False
-        shutil.rmtree(pack_dir)
-        return True
+        with self._pack_lock(pack_id) as pack_dir:
+            if not pack_dir.is_dir():
+                return False
+            shutil.rmtree(pack_dir)
+            return True
 
     @staticmethod
     def template_manifest() -> dict[str, Any]:

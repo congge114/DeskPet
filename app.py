@@ -56,6 +56,13 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             raise HTTPException(404, "Sprite not found")
         return FileResponse(resolved, headers={"Cache-Control": "no-cache"})
 
+    @app.api_route("/favicon.ico", methods=["GET", "HEAD"], include_in_schema=False)
+    async def favicon() -> Response:
+        icon = static_dir / "favicon.png"
+        if icon.is_file():
+            return FileResponse(icon, media_type="image/png")
+        return Response(status_code=204)
+
     @app.get("/", include_in_schema=False)
     async def settings_page() -> Response:
         index = static_dir / "index.html"

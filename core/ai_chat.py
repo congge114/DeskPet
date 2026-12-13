@@ -5,13 +5,13 @@ import json
 import os
 from pathlib import Path
 import re
-from tempfile import NamedTemporaryFile
 from typing import Any
 
 import httpx
 
-from core.config import ConfigManager, PetSettings
+from core.config import ConfigIOError, ConfigManager, PetSettings, lock_path_for, process_file_lock
 from core.events import EventBus
+from core.fs_atomic import atomic_write_text
 
 _MAX_HISTORY_MESSAGES = 16
 _MOOD_TAG_RE = re.compile(
@@ -126,48 +126,111 @@ def _offline_reply(character_id: str, message: str, custom_name: str | None = No
 
 
 class AIChatService:
-    def __init__(self, data_dir: Path, config: ConfigManager, event_bus: EventBus) -> None:
+    def __init__(
+        self,
+        data_dir: Path,
+        config: ConfigManager,
+        event_bus: EventBus,
+        *,
+        lock_timeout_sec: float = 15.0,
+    ) -> None:
         self._path = data_dir / "chat_history.json"
         self._config = config
         self._bus = event_bus
+        self.lock_timeout_sec = lock_timeout_sec
         self._lock = asyncio.Lock()
-        self._history: dict[str, list[dict[str, str]]] = self._load_history()
 
-    def _load_history(self) -> dict[str, list[dict[str, str]]]:
+    @property
+    def _lock_path(self) -> Path:
+        return lock_path_for(self._path)
+
+    def _load_history(self) -> tuple[dict[str, list[dict[str, str]]], dict[str, int]]:
         try:
             raw = json.loads(self._path.read_text(encoding="utf-8"))
-            if isinstance(raw, dict):
-                return {
-                    str(k): [m for m in v if isinstance(m, dict) and "role" in m and "content" in m][-_MAX_HISTORY_MESSAGES:]
-                    for k, v in raw.items()
-                    if isinstance(v, list)
-                }
-        except (OSError, ValueError):
-            pass
-        return {}
+            if not isinstance(raw, dict):
+                raise ValueError
+            versions = raw.pop("_clear_versions", {})
+            if not isinstance(versions, dict) or any(type(v) is not int for v in versions.values()):
+                raise ValueError
+            history = {}
+            for key, messages in raw.items():
+                if not isinstance(messages, list) or any(
+                    not isinstance(m, dict) or not isinstance(m.get("role"), str)
+                    or not isinstance(m.get("content"), str) for m in messages
+                ):
+                    raise ValueError
+                history[key] = messages[-_MAX_HISTORY_MESSAGES:]
+            return history, versions
+        except FileNotFoundError:
+            return {}, {}
+        except (OSError, ValueError) as exc:
+            raise ConfigIOError(f"无法读取聊天记录 {self._path}，已保留原文件。", self._path) from exc
 
-    def _save_history(self) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path: Path | None = None
+    def _save_history(self, history: dict[str, list[dict[str, str]]], versions: dict[str, int]) -> None:
+        # Commit clear generations and turns together so other processes see the same snapshot.
+        data = {**history, "_clear_versions": versions} if versions else history
+        atomic_write_text(self._path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+
+    def _append_turn_locked(
+        self,
+        character_id: str,
+        user_message: str,
+        reply_text: str,
+        version: int,
+    ) -> tuple[list[dict[str, str]], bool]:
         try:
-            with NamedTemporaryFile(mode="w", encoding="utf-8", dir=self._path.parent, delete=False) as tmp:
-                tmp_path = Path(tmp.name)
-                json.dump(self._history, tmp, ensure_ascii=False, indent=2)
-                tmp.write("\n")
-                tmp.flush()
-                os.fsync(tmp.fileno())
-            os.replace(tmp_path, self._path)
-        finally:
-            if tmp_path is not None:
-                tmp_path.unlink(missing_ok=True)
+            with process_file_lock(self._lock_path, timeout_sec=self.lock_timeout_sec):
+                disk_history, versions = self._load_history()
+                if versions.get(character_id, 0) != version:
+                    return disk_history.get(character_id, []), False
+                updated = [
+                    *disk_history.get(character_id, []),
+                    {"role": "user", "content": user_message},
+                    {"role": "assistant", "content": reply_text},
+                ]
+                disk_history[character_id] = updated[-_MAX_HISTORY_MESSAGES:]
+                self._save_history(disk_history, versions)
+                return disk_history[character_id], True
+        except TimeoutError:
+            raise ConfigIOError(
+                f"无法获取聊天记录锁 {self._lock_path}（等待超时，可能正被另一实例占用）。"
+                f"已取消本次写入，原有聊天记录 {self._path} 保持不变，请稍后重试。",
+                self._path,
+            ) from None
+        except OSError as exc:
+            raise ConfigIOError(
+                f"无法写入聊天记录文件 {self._path}（{exc.strerror or exc.__class__.__name__}）。"
+                f"请检查目录 {self._path.parent} 的写入权限后重试。",
+                self._path,
+            ) from None
+
+    def _clear_history_locked(self, character_id: str) -> None:
+        try:
+            with process_file_lock(self._lock_path, timeout_sec=self.lock_timeout_sec):
+                disk_history, versions = self._load_history()
+                disk_history.pop(character_id, None)
+                versions[character_id] = versions.get(character_id, 0) + 1
+                self._save_history(disk_history, versions)
+        except TimeoutError:
+            raise ConfigIOError(
+                f"无法获取聊天记录锁 {self._lock_path}（等待超时，可能正被另一实例占用）。"
+                f"已取消本次清空，原有聊天记录 {self._path} 保持不变，请稍后重试。",
+                self._path,
+            ) from None
+        except OSError as exc:
+            raise ConfigIOError(
+                f"无法写入聊天记录文件 {self._path}（{exc.strerror or exc.__class__.__name__}）。"
+                f"请检查目录 {self._path.parent} 的写入权限后重试。",
+                self._path,
+            ) from None
 
     def get_history(self, character_id: str) -> list[dict[str, str]]:
-        return list(self._history.get(character_id, []))
+        history, _ = self._load_history()
+        return history.get(character_id, [])
 
     async def clear_history(self, character_id: str) -> list[dict[str, str]]:
         async with self._lock:
-            self._history.pop(character_id, None)
-            self._save_history()
+            await asyncio.to_thread(self._clear_history_locked, character_id)
             return []
 
     def _resolve_api_key(self, settings: PetSettings) -> str | None:
@@ -298,7 +361,9 @@ class AIChatService:
             raise ValueError("消息不能为空")
         settings = self._config.load()
         async with self._lock:
-            history = list(self._history.get(character_id, []))
+            disk_history, versions = await asyncio.to_thread(self._load_history)
+            version_before = versions.get(character_id, 0)
+            history = disk_history.get(character_id, [])
             turn_messages = [*history[-12:], {"role": "user", "content": cleaned}]
 
         if settings.ai_provider == "offline":
@@ -309,10 +374,9 @@ class AIChatService:
             mood, reply_text = _extract_mood_and_text(raw_reply)
 
         async with self._lock:
-            updated = [*self._history.get(character_id, []), {"role": "user", "content": cleaned}, {"role": "assistant", "content": reply_text}]
-            self._history[character_id] = updated[-_MAX_HISTORY_MESSAGES:]
-            self._save_history()
-            saved_history = list(self._history[character_id])
+            saved_history, committed = await asyncio.to_thread(
+                self._append_turn_locked, character_id, cleaned, reply_text, version_before,
+            )
 
         result = {
             "character_id": character_id,
@@ -321,7 +385,8 @@ class AIChatService:
             "provider": settings.ai_provider,
             "history": saved_history,
         }
-        await self._bus.publish("chat.reply", {"character_id": character_id, "reply": reply_text, "mood": mood})
+        if committed:
+            await self._bus.publish("chat.reply", {"character_id": character_id, "reply": reply_text, "mood": mood})
         return result
 
     async def test_connection(self) -> dict[str, Any]:
