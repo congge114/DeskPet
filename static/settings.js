@@ -32,7 +32,7 @@
             let onReducedMotionChange = null;
 
             return {
-                appVersion: "1.3.1",
+                appVersion: "1.3.2",
                 activeTab: "characters",
                 desktopMode: false,
                 isWindows: /win/i.test(globalThis.navigator?.platform || globalThis.navigator?.userAgent || ""),
@@ -52,7 +52,7 @@
                 showTemplateGuide: false,
                 templateManifestText: "",
                 updateState: {
-                    current_version: "1.3.1",
+                    current_version: "1.3.2",
                     state: "idle",
                     update_available: false,
                     can_self_update: false,
