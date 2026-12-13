@@ -593,17 +593,17 @@ from pathlib import Path
 from core.config import ConfigManager, process_file_lock
 cfg = ConfigManager(Path(sys.argv[1]))
 with process_file_lock(cfg._lock_path):
-    cfg.path.write_text('{')
+    cfg.path.write_text('{', encoding='utf-8')
     print('ready', flush=True)
     input()
-    cfg.path.write_text('{"water_reminder_interval_min": 37}')
+    cfg.path.write_text('{"water_reminder_interval_min": 37}', encoding='utf-8')
 """
     with subprocess.Popen([sys.executable, "-c", worker, str(cfg.path)], stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, text=True) as proc:
         assert proc.stdout.readline().strip() == "ready"
         with pytest.raises(ConfigIOError):
             cfg.load()
-        assert cfg.path.read_text() == "{"
+        assert cfg.path.read_text(encoding="utf-8") == "{"
         cfg.lock_timeout_sec = 5
         proc.stdin.write("\n")
         proc.stdin.flush()
@@ -633,8 +633,8 @@ def test_same_timestamp_external_edit_reschedules(tmp_path):
     cfg.save(PetSettings(water_reminder_enabled=True, water_reminder_interval_min=45))
     st = cfg.path.stat()
     mgr = ReminderManager(tmp_path, cfg, EventBus())
-    cfg.path.write_text(cfg.path.read_text().replace('"water_reminder_interval_min": 45',
-                                                     '"water_reminder_interval_min": 15'))
+    cfg.path.write_text(cfg.path.read_text(encoding="utf-8").replace('"water_reminder_interval_min": 45',
+                                                     '"water_reminder_interval_min": 15'), encoding="utf-8")
     os.utime(cfg.path, ns=(st.st_atime_ns, st.st_mtime_ns))
     now = time.monotonic()
     asyncio.run(mgr.check_due(now))
@@ -697,7 +697,7 @@ asyncio.run(chat.send_message('codex', sys.argv[2]))
         subprocess.run([sys.executable, "-c", worker, str(tmp_path), str(i)], check=True, timeout=25)
     with ThreadPoolExecutor(8) as pool:
         list(pool.map(send, range(8)))
-    turns = json.loads((tmp_path / "chat_history.json").read_text())["codex"]
+    turns = json.loads((tmp_path / "chat_history.json").read_text(encoding="utf-8"))["codex"]
     assert sorted(m["content"] for m in turns[::2]) == list("01234567")
 
 
@@ -747,11 +747,11 @@ def test_pack_collision_does_not_remove_existing_backup(tmp_path, monkeypatch):
     mgr.import_zip("old.zip", _pack_zip(1))
     existing = mgr.root / ".mochi.backup-12345678"
     existing.mkdir()
-    (existing / "old").write_text("keep")
+    (existing / "old").write_text("keep", encoding="utf-8")
     monkeypatch.setattr(character_packs, "uuid4", lambda: Mock(hex="12345678"))
     with pytest.raises(OSError):
         mgr.import_zip("new.zip", _pack_zip(2))
-    assert (existing / "old").read_text() == "keep"
+    assert (existing / "old").read_text(encoding="utf-8") == "keep"
     assert mgr.get_pack("mochi")["name"] == "1"
     assert not list(mgr.root.glob(".mochi.staging-*"))
 
@@ -802,7 +802,7 @@ def test_mac_update_rollback(tmp_path, fault):
     source = staging / "new.app"
     for folder, mark in [(target, "old"), (source, "new")]:
         folder.mkdir(parents=True)
-        (folder / "marker").write_text(mark)
+        (folder / "marker").write_text(mark, encoding="utf-8")
     text = updater.build_macos_updater_script(target, source, staging, 999999)
     text = text.replace("/usr/bin/open", "false" if fault == "launch" else "true")
     if fault in {"move", "rollback"}:
@@ -812,16 +812,16 @@ def test_mac_update_rollback(tmp_path, fault):
     if fault == "collision":
         text = text.replace("WORK=$(mktemp", 'mkdir "$BACKUP"\necho keep > "$BACKUP/marker"\nWORK=$(mktemp')
     script = base / "apply '.sh"
-    script.write_text(text)
+    script.write_text(text, encoding="utf-8")
     proc = subprocess.run(["/bin/sh", str(script)], timeout=10)
     assert (proc.returncode == 0) == (fault == "success")
     assert not staging.exists() and not script.exists() and not list(base.glob(".deskpet-update.*"))
     backups = list(base.glob(".deskpet-backup.*"))
     if fault == "rollback":
-        assert (backups[0] / "marker").read_text() == "old"
+        assert (backups[0] / "marker").read_text(encoding="utf-8") == "old"
     else:
-        assert (target / "marker").read_text() == ("new" if fault == "success" else "old")
-        assert [p.joinpath("marker").read_text().strip() for p in backups] == (["keep"] if fault == "collision" else [])
+        assert (target / "marker").read_text(encoding="utf-8") == ("new" if fault == "success" else "old")
+        assert [p.joinpath("marker").read_text(encoding="utf-8").strip() for p in backups] == (["keep"] if fault == "collision" else [])
 
 
 def test_wellness_concurrent_io_errors(tmp_path, monkeypatch):
