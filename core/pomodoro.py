@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
+import logging
 import math
 import time
 from typing import Any, Literal
@@ -9,12 +11,19 @@ from core.config import ConfigManager
 from core.events import EventBus
 
 PomodoroPhase = Literal["idle", "focus", "short_break", "long_break"]
+logger = logging.getLogger(__name__)
 
 
 class PomodoroManager:
-    def __init__(self, config: ConfigManager, event_bus: EventBus) -> None:
+    def __init__(
+        self,
+        config: ConfigManager,
+        event_bus: EventBus,
+        on_focus_complete: Callable[[], Awaitable[None]] | None = None,
+    ) -> None:
         self._config = config
         self._bus = event_bus
+        self._on_focus_complete = on_focus_complete
         self._phase: PomodoroPhase = "idle"
         self._running = False
         self._paused = False
@@ -108,6 +117,11 @@ class PomodoroManager:
                 {**snapshot, "finished_phase": finished_phase, "next_phase": next_phase},
             )
             await self._bus.publish("pomodoro.updated", snapshot)
+            if finished_phase == "focus" and self._on_focus_complete is not None:
+                try:
+                    await self._on_focus_complete()
+                except Exception:
+                    logger.exception("Pomodoro focus completion callback failed")
             return True
 
     async def start(

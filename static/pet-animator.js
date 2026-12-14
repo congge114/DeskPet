@@ -10,6 +10,7 @@
     const SIZE = 384;
     const FRAME_MS = 1000 / 60;
     const IDLE_FRAME_MS = 1000 / 28;
+    const TOY_CATCH_SECONDS = .85;
     const CALM_POSES = new Set([
         "idle", "edge_left", "edge_right", "edge_top", "edge_bottom",
         "s_asleep", "s_sleepy", "s_nap",
@@ -30,6 +31,8 @@
     const DROP_INTERVAL = .62;
     const PRISM_COLORS = ["#D680FF", "#6AD6FF", "#FFE078", "#FF92C2"];
     const cache = new Map();
+    const tintedCache = new Map();
+    const TINT_CACHE_LIMIT = 32;
     const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
     const lerp = (from, to, t) => from + (to - from) * t;
     const smooth = (t) => {
@@ -131,6 +134,38 @@
 
     function preloadCharacter(id) {
         return Promise.all(art.getCharacterPreloadUrls(id).map((url) => loadImage(url).ready));
+    }
+
+    function getTintedSprite(canvasDoc, img, tint) {
+        const key = img?.url || img?.src;
+        if (!key || !tint || !canvasDoc?.createElement) return null;
+        const cacheKey = `${key}|${tint}`;
+        const hit = tintedCache.get(cacheKey);
+        if (hit && hit.source === img) {
+            tintedCache.delete(cacheKey);
+            tintedCache.set(cacheKey, hit);
+            return hit.canvas;
+        }
+        const off = canvasDoc.createElement("canvas");
+        const offCtx = off?.getContext?.("2d");
+        if (!offCtx || !("filter" in offCtx)) return null;
+        const sw = img.naturalWidth || img.width || SIZE;
+        const sh = img.naturalHeight || img.height || SIZE;
+        const fit = Math.min(1, SIZE / Math.max(sw, sh, 1));
+        off.width = Math.max(1, Math.round(sw * fit));
+        off.height = Math.max(1, Math.round(sh * fit));
+        offCtx.clearRect(0, 0, off.width, off.height);
+        offCtx.filter = tint;
+        offCtx.drawImage(img, 0, 0, sw, sh, 0, 0, off.width, off.height);
+        offCtx.filter = "none";
+        off._appliedTint = tint;
+        if (img.url) off.url = img.url;
+        if (tintedCache.size >= TINT_CACHE_LIMIT) {
+            const oldestKey = tintedCache.keys().next().value;
+            if (oldestKey !== undefined) tintedCache.delete(oldestKey);
+        }
+        tintedCache.set(cacheKey, { source: img, canvas: off });
+        return off;
     }
 
     const CHAT_VARIANTS = {
@@ -509,6 +544,7 @@
     class PetCanvasAnimator {
         constructor(canvas, options = {}) {
             this.canvas = canvas;
+            this.toy = null;
             try {
                 this.ctx = canvas?.getContext?.("2d");
             } catch {
@@ -516,6 +552,7 @@
             }
             if (!this.ctx) return;
             this.active = options.active !== false;
+            this.preview = options.preview === true;
             this.paused = false;
             this.frame = null;
             this.lastFrame = null;
@@ -543,7 +580,19 @@
             this.reducedMotion = options.reducedMotion ?? Boolean(this.motionPreference?.matches);
             this.onMotionPreference = (event) => this.setReducedMotion(event.matches);
             if (options.reducedMotion === undefined) this.motionPreference?.addEventListener?.("change", this.onMotionPreference);
-            this.onResize = () => this.invalidate();
+            this.cssWidth = 0;
+            this.cssHeight = 0;
+            this.onResize = (entries) => {
+                const rect = Array.isArray(entries) ? entries[0]?.contentRect : null;
+                if (rect && rect.width > 0 && rect.height > 0) {
+                    this.cssWidth = rect.width;
+                    this.cssHeight = rect.height;
+                } else {
+                    this.cssWidth = 0;
+                    this.cssHeight = 0;
+                }
+                this.invalidate();
+            };
             if (typeof root.ResizeObserver === "function") {
                 this.resizeObserver = new root.ResizeObserver(this.onResize);
                 this.resizeObserver.observe(canvas);
@@ -552,12 +601,16 @@
             this.onFrame = (now) => {
                 this.frame = null;
                 if (!this.active) return;
+                // Keep the next callback pending even if a canvas operation fails.
+                if (!this.reducedMotion) this.invalidate();
                 // rAF follows the display. Cap active animation at 60 fps and throttle calm steady-state idle to ~28 fps.
                 const frameMs = this.targetFrameMs();
                 const dueAt = this.nextFrame != null && this.lastFrame != null
                     ? Math.min(this.nextFrame, this.lastFrame + frameMs)
                     : this.nextFrame;
-                if (dueAt == null || now >= dueAt - 1) {
+                // Allow timestamp jitter on 60 Hz displays without accepting 120 Hz half-frames.
+                const tolerance = this.preview ? 4 : 1;
+                if (dueAt == null || now >= dueAt - tolerance) {
                     const elapsed = this.lastFrame == null ? frameMs : Math.max(0, now - this.lastFrame);
                     this.lastFrame = now;
                     this.advance(elapsed / 1000);
@@ -565,10 +618,9 @@
                     const nextFrameMs = this.targetFrameMs();
                     const deadline = this.nextFrame != null && this.lastFrameMs === nextFrameMs ? this.nextFrame : now;
                     this.lastFrameMs = nextFrameMs;
-                    this.nextFrame = deadline + nextFrameMs * Math.max(1, Math.floor((now + 1 - deadline) / nextFrameMs) + 1);
+                    this.nextFrame = deadline + nextFrameMs * Math.max(1, Math.floor((now + tolerance - deadline) / nextFrameMs) + 1);
                 }
-                if (!this.reducedMotion || this.transition) this.invalidate();
-                else this.lastFrame = this.nextFrame = this.lastFrameMs = null;
+                if (this.reducedMotion) this.lastFrame = this.nextFrame = this.lastFrameMs = null;
             };
 
             this.setState({ characterId: options.characterId, pose: options.mood ?? "idle" });
@@ -576,7 +628,8 @@
         }
 
         isCalmState() {
-            if (!this.state || this.reducedMotion || this.paused) return false;
+            if (this.preview || !this.state || this.reducedMotion || this.paused) return false;
+            if (this.toy) return false;
             if (this.transition || this.clickFeedback || this.dropRebound || this.hovering) return false;
             if (this.dust.length || this.sparks.length || this.drool.drops.length || this.drool.ripples.length) return false;
             if (Math.abs(this.dragVelocity.x) > 1 || Math.abs(this.dragVelocity.y) > 1) return false;
@@ -641,6 +694,7 @@
             this.lastTargets = null;
             this.active = false;
             this.paused = true;
+            this.toy = null;
             this.transition = this.clickFeedback = this.dropRebound = null;
             this.dust.length = this.sparks.length = 0;
             this.dragVelocity = { x: 0, y: 0 };
@@ -669,6 +723,7 @@
             this.dust.length = 0;
             this.sparks.length = 0;
             if (this.reducedMotion) {
+                this.toy = null;
                 if (this.frame != null) root.cancelAnimationFrame?.(this.frame);
                 this.frame = null;
                 this.lastFrame = this.nextFrame = this.lastFrameMs = null;
@@ -678,6 +733,15 @@
                 this.scheduleNextBlink();
             }
             this.invalidate();
+        }
+
+        launchToy(kind = "star_ball") {
+            if (!this.ctx || !this.state || this.paused || this.reducedMotion) return false;
+            if (!fxLib?.TOY_KINDS?.includes(kind)) kind = "star_ball";
+            this.toy = { kind, elapsed: 0, duration: 1.85, caught: false, dir: Math.random() < .5 ? -1 : 1 };
+            this.wakeFrameCadence();
+            this.invalidate();
+            return true;
         }
 
         triggerClickFeedback() {
@@ -832,10 +896,14 @@
         captureSprite() {
             const current = this.currentSprite();
             if (current !== this.blendCanvas) return current;
-            const snapshot = this.canvas.ownerDocument.createElement("canvas");
-            snapshot.width = snapshot.height = SIZE;
-            snapshot.getContext("2d").drawImage(current, 0, 0);
-            return snapshot;
+            if (!this.snapshotCanvas) {
+                this.snapshotCanvas = this.canvas.ownerDocument.createElement("canvas");
+                this.snapshotCanvas.width = this.snapshotCanvas.height = SIZE;
+            }
+            const snapCtx = this.snapshotCanvas.getContext("2d");
+            snapCtx.clearRect(0, 0, SIZE, SIZE);
+            snapCtx.drawImage(current, 0, 0);
+            return this.snapshotCanvas;
         }
 
         edgeAnchor() {
@@ -909,6 +977,8 @@
                     }
                     else if (ev.type === "dust") this.spawnDust(ev.x ?? .5);
                 }
+            } else if (this.preview && motion === "bob") {
+                targets.offsetY = -.012 * (1 - Math.cos(t * 2.6));
             } else if (motion === "walk") {
                 const step = t * 3.4;
                 targets.offsetY = -.08 * Math.sin(Math.PI * (step % 1));
@@ -1053,6 +1123,19 @@
                     targets.tilt += sideDir * .045 * pulse;
                 }
             }
+            if (this.toy) {
+                const toy = this.toy;
+                toy.elapsed += dt;
+                if (toy.elapsed >= TOY_CATCH_SECONDS && !toy.caught) {
+                    toy.caught = true;
+                    this.spawnSparks(PRISM_COLORS, 6);
+                }
+                const catchProgress = (toy.elapsed - TOY_CATCH_SECONDS) / .32;
+                const pulse = Math.sin(Math.PI * smooth(catchProgress));
+                targets.offsetY -= .11 * pulse;
+                targets.scaleY += .06 * pulse;
+                if (toy.elapsed >= toy.duration) this.toy = null;
+            }
             if (speaking) targets.scaleY += .016 * Math.sin(t * 15);
             else if (pose !== "idle" || edgeSide) targets.scaleY += .006 * Math.sin(this.time * 2.1);
             const safeScaleY = clamp(targets.scaleY, .45, 1.75);
@@ -1141,7 +1224,15 @@
 
         draw() {
             const { canvas, ctx } = this;
-            const w = canvas.clientWidth, h = canvas.clientHeight;
+            let w = this.cssWidth, h = this.cssHeight;
+            if (!w || !h || !this.resizeObserver) {
+                w = canvas.clientWidth;
+                h = canvas.clientHeight;
+                if (w && h) {
+                    this.cssWidth = w;
+                    this.cssHeight = h;
+                }
+            }
             if (!w || !h) return;
             const dpr = Math.min(root.devicePixelRatio || 1, 2.5);
             const pixelWidth = Math.round(w * dpr), pixelHeight = Math.round(h * dpr);
@@ -1176,7 +1267,7 @@
             const params = {
                 size, scaleX, scaleY, time, pointerX: channel("pointerX"), pointerY: channel("pointerY"),
                 headLag: channel("headLag"), edgeSide, edgeWeight, extraSkewX: channel("skewX"),
-                wave: this.reducedMotion || (pose === "idle" && !this.state.edgeSide) ? 0 : 1,
+                wave: this.reducedMotion || (!this.preview && pose === "idle" && !this.state.edgeSide) ? 0 : 1,
                 lean: 0,
                 flying: ["float", "jump-twice", "levitate", "spin", "magic"].includes(this.state.motion)
                     || Boolean(motionsLib?.isFlying(this.state.motion)),
@@ -1198,8 +1289,10 @@
 
             const backFx = anyEdgeWeight < 1 && fxLib && art.getActionBackFx?.(pose);
             const face = anyEdgeWeight < .5 && fxLib?.drawFace && visual?.face;
+            const accessoryId = this.state.accessory && this.state.accessory !== "none"
+                && anyEdgeWeight < .5 && fxLib?.hasAccessory?.(this.state.accessory) ? this.state.accessory : null;
             let visualEnv;
-            if (backFx || face) {
+            if (backFx || face || accessoryId) {
                 const fade = this.transition
                     ? computeTransitionBlend(this.transition.elapsed, TRANSITION_SECONDS, this.reducedMotion) : 1;
                 const t = this.reducedMotion ? 0 : this.poseTime;
@@ -1250,21 +1343,24 @@
             }
 
             const safeFlip = Math.abs(spriteFlip) < .05 ? (spriteFlip < 0 ? -.05 : .05) : spriteFlip;
-            const hasTint = visual?.tint && "filter" in ctx;
+            const hasTint = Boolean(visual?.tint && "filter" in ctx);
+            const canvasDoc = canvas.ownerDocument;
             ctx.save();
             ctx.translate(pivotX, pivotY);
             ctx.rotate(rotation);
             ctx.scale(safeFlip, 1);
             ctx.translate(-params.size * .5, localY);
             ctx.globalAlpha = channel("alpha");
-            if (hasTint) ctx.filter = visual.tint;
             const tail = character.tailSprite && loadImage(character.tailSprite).image;
             if (tail) {
+                const tintedTail = hasTint ? getTintedSprite(canvasDoc, tail, visual.tint) : null;
                 ctx.save();
                 ctx.translate(params.size * .5, -localY);
                 ctx.rotate(channel("tailLag"));
                 ctx.translate(-params.size * .5, localY);
-                drawDeformedSprite(ctx, tail, params);
+                if (hasTint && !tintedTail) ctx.filter = visual.tint;
+                drawDeformedSprite(ctx, tintedTail || tail, params);
+                if (hasTint && !tintedTail) ctx.filter = "none";
                 ctx.restore();
             }
             let sprite = this.currentSprite();
@@ -1296,9 +1392,11 @@
                     sprite = this.mixSprites(sprite, blinkImage, blink);
                 }
             }
-            drawDeformedSprite(ctx, sprite, params);
+            const tintedSprite = hasTint ? getTintedSprite(canvasDoc, sprite, visual.tint) : null;
+            if (hasTint && !tintedSprite) ctx.filter = visual.tint;
+            drawDeformedSprite(ctx, tintedSprite || sprite, params);
+            if (hasTint && !tintedSprite) ctx.filter = "none";
             ctx.restore();
-            if (hasTint) ctx.filter = "none";
             ctx.globalAlpha = 1;
 
             const layout = spriteLayout(params);
@@ -1316,7 +1414,7 @@
             };
             const mouthSpec = this.state.pose === "degraded" && character.degradedMouth ? character.degradedMouth : character.mouth;
             const mouth = projectPoint(mouthSpec.x, mouthSpec.y);
-            if (face) {
+            if (face || accessoryId) {
                 const eyes = character.derpEyes ?? { left: { x: 39, y: 40 }, right: { x: 59, y: 40 } };
                 const { x: lx, y: ly } = eyes.left;
                 const { x: rx, y: ry } = eyes.right;
@@ -1332,10 +1430,29 @@
                     eyeSpan: Math.hypot(rightEye.x - leftEye.x, rightEye.y - leftEye.y),
                     angle: rotation, flipSign: safeFlip < 0 ? -1 : 1, skin: eyes.skin || "#FDF5F2",
                 };
-                const faceFade = visualEnv.fade * channel("alpha") * smooth((Math.abs(safeFlip) - .15) / .25);
-                if (faceFade > .01) fxLib.drawFace(ctx, face, { ...visualEnv, fade: faceFade, mouth, face: faceRig });
+                const accFade = channel("alpha") * smooth((Math.abs(safeFlip) - .15) / .25);
+                const faceFade = visualEnv.fade * accFade;
+                if (face && faceFade > .01) {
+                    fxLib.drawFace(ctx, face, { ...visualEnv, fade: faceFade, mouth, face: faceRig });
+                }
+                if (accessoryId && visual?.face !== accessoryId && face?.id !== accessoryId && accFade > .01) {
+                    fxLib.drawAccessory(ctx, accessoryId, { ...visualEnv, fade: accFade, mouth, face: faceRig });
+                }
             }
             this.drawEffects({ w, size, center, base, floor, time, mouth, character, projectPoint });
+            if (this.toy && fxLib?.drawToy) {
+                const { kind, elapsed, duration, dir } = this.toy;
+                const incoming = elapsed < TOY_CATCH_SECONDS;
+                const progress = incoming ? elapsed / TOY_CATCH_SECONDS
+                    : (elapsed - TOY_CATCH_SECONDS) / (duration - TOY_CATCH_SECONDS);
+                const tx = center + dir * size * (incoming ? .62 * (1 - progress) : -.58 * progress);
+                const height = incoming ? lerp(.25, .56, progress) : lerp(.56, .16, progress);
+                const arc = 4 * progress * (1 - progress) * (incoming ? .28 : .39);
+                const ty = floor - size * (height + arc);
+                const angle = elapsed * 7 * -dir;
+                const fade = clamp((duration - elapsed) / .25, 0, 1);
+                fxLib.drawToy(ctx, kind, tx, ty, size * .16, angle, { t: elapsed, fade, reducedMotion: this.reducedMotion });
+            }
         }
 
         drawActionGhost(dx, alpha, center, base, size, fade) {
@@ -1362,7 +1479,7 @@
             if (this.state.edgeSide && this.state.edgeMood && fxLib) {
                 const effect = this.state.edgeMood === "sleep"
                     ? { type: "zzz", anchor: "head" }
-                    : { type: "symbols", glyphs: ["✦", "👋"], anchor: "head" };
+                    : { type: "symbols", glyphs: ["✦", "♪"], anchor: "head" };
                 fxLib.drawFxList(ctx, [effect], {
                     w, size, center, starY, floor, mouth, t, time, fade,
                     reducedMotion: this.reducedMotion, accent: character.accent,
@@ -1537,7 +1654,7 @@
             const { ctx } = this;
             const symbols = {
                 pass: ["♪", "♫"], hum: ["♫", "♪"], pat: ["♥", "✦"], error: ["!", "?"],
-                codex_praise: ["✨", "🚀"], claude_read: ["✦", "♪"],
+                codex_praise: ["✦", "★"], claude_read: ["✦", "♪"],
             };
             const colors = {
                 pass: ["#427EBD", "#7660C4"], hum: ["#9174C7", "#5896B6"], pat: ["#D67E9F", "#C5904E"],

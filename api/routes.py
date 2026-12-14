@@ -17,12 +17,15 @@ from pydantic import BaseModel, Field, ValidationError
 from core.ai_chat import AIChatService
 from core.autostart import AutoStartError, AutoStartManager
 from core.character_packs import BUILTIN_CHARACTER_IDS, CharacterPackManager, MAX_SINGLE_IMAGE_BYTES, MAX_ZIP_BYTES
+from core.clipboard import read_clipboard_text
+from core.companion_state import CompanionStateManager
 from core.config import ConfigIOError, ConfigManager, PetSettings
 from core.events import EventBus
 from core.pomodoro import PomodoroManager, PomodoroPhase
 from core.reminders import ReminderKind, ReminderManager
 from core.updater import AppUpdater, UpdateStatus, _is_allowed_update_url
 from core.version import APP_NAME, APP_VERSION, GITHUB_RELEASES_WEB
+from core.wake_monitor import WakeMonitor
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api")
@@ -93,6 +96,40 @@ class ChatClearRequest(BaseModel):
     character_id: str | None = Field(default=None, max_length=32)
 
 
+class CompanionCharacterRequest(BaseModel):
+    character_id: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_-]{1,31}$")
+
+
+class CompanionEventRequest(CompanionCharacterRequest):
+    kind: str
+
+
+class CompanionAccessoryRequest(CompanionCharacterRequest):
+    accessory_id: str
+
+
+class TodoAddRequest(BaseModel):
+    text: str
+
+
+class TodoToggleRequest(CompanionCharacterRequest):
+    done: bool
+
+
+class GoodnightRequest(CompanionCharacterRequest):
+    pose: str = "s_asleep"
+    note: str = ""
+
+
+class GoodnightConsumeRequest(BaseModel):
+    force: bool = False
+
+
+class DesktopWakeRequest(BaseModel):
+    slept_sec: int = 300
+    force: bool = False
+
+
 class UpdateCheckRequest(BaseModel):
     force: bool = False
 
@@ -101,20 +138,36 @@ class UpdateIgnoreRequest(BaseModel):
     version: str | None = Field(default=None, max_length=64)
 
 
+class CharacterPackUpdateRequest(BaseModel):
+    name: str | None = None
+    personality: str | None = None
+    accent: str | None = None
+    system_prompt: str | None = None
+    mouth: dict[str, float] | None = None
+    lines: dict[str, list[str] | str] | None = None
+
+
 class AppServices:
     def __init__(self, data_dir: Path) -> None:
         self.data_dir = data_dir
         self.config = ConfigManager(data_dir / "settings.json")
         self.event_bus = EventBus()
+        self.wake_monitor = WakeMonitor(self.config, self.event_bus)
         self.updater = AppUpdater(data_dir, self.config, self.event_bus)
         self.autostart = AutoStartManager()
         self.config_update_lock = asyncio.Lock()
         self.character_packs = CharacterPackManager(data_dir)
-        self.pomodoro = PomodoroManager(self.config, self.event_bus)
+        self.companion_state = CompanionStateManager(data_dir, self.event_bus)
+        self.pomodoro = PomodoroManager(
+            self.config, self.event_bus, on_focus_complete=self._record_focus_completion,
+        )
         self.reminders = ReminderManager(
             data_dir, self.config, self.event_bus, is_focusing=lambda: self.pomodoro.is_focusing,
         )
         self.chat = AIChatService(data_dir, self.config, self.event_bus)
+
+    async def _record_focus_completion(self) -> None:
+        await self.companion_state.record_event("pomodoro", self.config.load().pet_character)
 
     async def initialize(self) -> None:
         await asyncio.to_thread(self.data_dir.mkdir, parents=True, exist_ok=True)
@@ -124,8 +177,10 @@ class AppServices:
         except Exception:
             logger.debug("Could not refresh login autostart entry on startup", exc_info=True)
         await self.reminders.start()
+        await self.wake_monitor.start()
 
     async def close(self) -> None:
+        await self.wake_monitor.close()
         await self.updater.close()
         await self.pomodoro.close()
         await self.reminders.close()
@@ -326,7 +381,11 @@ async def reminders_status(request: Request, response: Response) -> dict[str, An
 @router.post("/reminders/ack")
 async def reminders_ack(request: Request, body: ReminderAckRequest | None = None) -> dict[str, Any]:
     _same_origin_guard(request)
-    return await _services(request).reminders.ack((body or ReminderAckRequest()).kind)
+    services = _services(request)
+    kind = (body or ReminderAckRequest()).kind
+    result = await services.reminders.ack(kind)
+    await services.companion_state.record_event(kind, services.config.load().pet_character)
+    return result
 
 
 @router.post("/reminders/snooze")
@@ -363,7 +422,7 @@ async def chat_send(request: Request, body: ChatSendRequest) -> dict[str, Any]:
     cid = (body.character_id or services.config.load().pet_character).strip().lower()
     pack = services.character_packs.get_pack(cid)
     try:
-        return await services.chat.send_message(
+        result = await services.chat.send_message(
             cid,
             body.message,
             custom_prompt=pack.get("system_prompt") if pack else None,
@@ -375,6 +434,86 @@ async def chat_send(request: Request, body: ChatSendRequest) -> dict[str, Any]:
         raise HTTPException(502, f"AI 接口返回 HTTP {exc.response.status_code}") from None
     except httpx.HTTPError as exc:
         raise HTTPException(502, f"无法连接 AI 接口：{exc.__class__.__name__}") from None
+    await services.companion_state.record_event("chat", cid)
+    return result
+
+
+@router.get("/companion-state")
+async def get_companion_state(
+    request: Request, response: Response, character_id: str | None = None,
+) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    services = _services(request)
+    cid = character_id or services.config.load().pet_character
+    return await asyncio.to_thread(services.companion_state.snapshot, cid)
+
+
+@router.post("/companion-state/event")
+async def companion_event(request: Request, body: CompanionEventRequest) -> dict[str, Any]:
+    _same_origin_guard(request)
+    services = _services(request)
+    cid = body.character_id or services.config.load().pet_character
+    try:
+        return await services.companion_state.record_event(body.kind, cid)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
+@router.post("/companion-state/accessory")
+async def companion_accessory(request: Request, body: CompanionAccessoryRequest) -> dict[str, Any]:
+    _same_origin_guard(request)
+    services = _services(request)
+    cid = body.character_id or services.config.load().pet_character
+    try:
+        return await services.companion_state.equip_accessory(cid, body.accessory_id)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
+@router.post("/todos", status_code=201)
+async def add_todo(request: Request, body: TodoAddRequest) -> dict[str, Any]:
+    _same_origin_guard(request)
+    try:
+        return await _services(request).companion_state.add_todo(body.text)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
+@router.patch("/todos/{todo_id}")
+async def toggle_todo(request: Request, todo_id: str, body: TodoToggleRequest) -> dict[str, Any]:
+    _same_origin_guard(request)
+    services = _services(request)
+    cid = body.character_id or services.config.load().pet_character
+    try:
+        return await services.companion_state.toggle_todo(todo_id, body.done, cid)
+    except KeyError:
+        raise HTTPException(404, "待办事项不存在") from None
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
+@router.delete("/todos/{todo_id}")
+async def delete_todo(request: Request, todo_id: str) -> dict[str, Any]:
+    _same_origin_guard(request)
+    try:
+        return await _services(request).companion_state.delete_todo(todo_id)
+    except KeyError:
+        raise HTTPException(404, "待办事项不存在") from None
+
+
+@router.post("/goodnight")
+async def save_goodnight(request: Request, body: GoodnightRequest | None = None) -> dict[str, Any]:
+    _same_origin_guard(request)
+    services = _services(request)
+    body = body or GoodnightRequest()
+    cid = body.character_id or services.config.load().pet_character
+    return await services.companion_state.save_goodnight(cid, body.pose, body.note)
+
+
+@router.post("/goodnight/consume")
+async def consume_goodnight(request: Request, body: GoodnightConsumeRequest | None = None) -> dict[str, Any]:
+    _same_origin_guard(request)
+    return await _services(request).companion_state.consume_goodnight(force=bool(body and body.force))
 
 
 @router.post("/chat/clear")
@@ -502,6 +641,44 @@ async def import_character_pack(
     return pack
 
 
+@router.put("/characters/{pack_id}")
+async def update_character_pack(
+    request: Request, pack_id: str, body: CharacterPackUpdateRequest,
+) -> dict[str, Any]:
+    _same_origin_guard(request)
+    services = _services(request)
+    try:
+        pack = await asyncio.to_thread(
+            services.character_packs.update_pack, pack_id, **body.model_dump(exclude_none=True),
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    except (OSError, TimeoutError) as exc:
+        raise ConfigIOError(f"无法保存自定义角色包：{exc}", services.character_packs.root) from None
+    if pack is None:
+        raise HTTPException(404, "Character pack not found")
+    packs = await asyncio.to_thread(services.character_packs.list_packs)
+    await services.event_bus.publish("characters.updated", {"custom_packs": packs})
+    return {"pack": pack, "custom_packs": packs}
+
+
+@router.get("/characters/{pack_id}/export.zip")
+async def export_character_pack(request: Request, pack_id: str) -> Response:
+    services = _services(request)
+    try:
+        payload = await asyncio.to_thread(services.character_packs.export_pack_zip, pack_id)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    except (OSError, TimeoutError) as exc:
+        raise ConfigIOError(f"无法导出自定义角色包：{exc}", services.character_packs.root) from None
+    if payload is None:
+        raise HTTPException(404, "Character pack not found")
+    return Response(
+        payload, media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{pack_id.strip().lower()}.zip"'},
+    )
+
+
 @router.delete("/characters/{pack_id}")
 async def delete_character_pack(request: Request, pack_id: str) -> dict[str, Any]:
     _same_origin_guard(request)
@@ -525,6 +702,21 @@ async def delete_character_pack(request: Request, pack_id: str) -> dict[str, Any
 
 
 # --- Desktop Shell ---
+
+@router.post("/clipboard/read")
+async def read_clipboard(request: Request, response: Response) -> dict[str, Any]:
+    _same_origin_guard(request)
+    response.headers["Cache-Control"] = "no-store"
+    return await asyncio.to_thread(read_clipboard_text)
+
+
+@router.post("/desktop/wake")
+async def trigger_desktop_wake(request: Request, body: DesktopWakeRequest | None = None) -> dict[str, bool]:
+    _same_origin_guard(request)
+    body = body or DesktopWakeRequest()
+    published = await _services(request).wake_monitor.trigger_wake(body.slept_sec, force=body.force)
+    return {"ok": True, "published": published}
+
 
 @router.get("/desktop/status")
 async def desktop_status(request: Request) -> dict[str, Any]:

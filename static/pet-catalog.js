@@ -27,7 +27,7 @@
     const shared = [
         action("u_wave", "挥手打招呼", "👋", "chat", {
             tilt: sin(.20, 6.5), skewX: sin(.03, 6.5), offsetY: abs(-.06, 6.5), pivotY: .85,
-        }, [symbols("👋", "✦")], {
+        }, [symbols("✦", "✧"), badge("Hi~", "head")], {
             spriteFrames: [{ at: 0, sprite: "chat" }, { at: .45, sprite: "full" }, { at: .9, sprite: "chat" }],
             spriteLoop: 1.4,
             backFx: [effect("spotlight")],
@@ -86,7 +86,7 @@
         }),
         action("u_clap", "鼓掌", "👏", "pass", {
             offsetY: abs(-.06, 11), scaleX: abs(.065, 11), scaleY: abs(-.045, 11),
-        }, [symbols("👏", "★"), effect("pulseRing", { color: "#FFE078", scale: .7 })]),
+        }, [symbols("✦", "★"), effect("pulseRing", { color: "#FFE078", scale: .7 })]),
         action("u_peekaboo", "躲猫猫", "🙈", "idle", {
             offsetY: loop(3.0, [0, .24], [1.45, .26], [1.65, -.14], [1.95, -.02], [2.6, .02], [3.0, .24]), scaleY: loop(3.0, [0, -.08], [1.45, -.08], [1.68, .10], [2.1, 0], [3.0, -.08]), alpha: loop(3.0, [0, .18], [1.45, .18], [1.62, 1], [2.7, 1], [3.0, .18]),
         }, [effect("curtain"), badge("哇！", "head")], {
@@ -302,7 +302,7 @@
             }),
             action("gemini_rainbow", "彩虹桥", "🌈", "pass", {
                 offsetX: sin(.16, 3.14), offsetY: abs(-.19, 3.14), tilt: cos(.22, 3.14), pivotY: .6,
-            }, [symbols("✦", "🌈")], {
+            }, [symbols("✦", "✧")], {
                 spriteFrames: [{ at: 0, sprite: "pass" }, { at: .9, sprite: "full" }],
                 spriteLoop: 2.0,
                 backFx: [effect("rainbowArch")],
@@ -537,7 +537,7 @@
         }),
         action("s_dizzy", "转晕了", "💫", "degraded", {
             spin: sin(.28, 3.6), offsetX: sin(.09, 3.6), offsetY: cos(.04, 3.6), pivotY: .55,
-        }, [effect("orbit", { color: GOLD, count: 6 }), symbols("@", "💫")], {
+        }, [effect("orbit", { color: GOLD, count: 6 }), symbols("@", "✦")], {
             face: "spiral_eyes",
         }),
         action("s_splat", "摔扁了", "💥", "degraded", {
@@ -572,7 +572,7 @@
         }),
         action("s_stare", "盯着看", "👀", "thinking", {
             scaleX: .10, scaleY: .10, offsetY: -.05, tilt: sin(.04, .9),
-        }, [symbols("👀", "…")], {
+        }, [symbols("·", "…")], {
             face: "glasses_glint",
         }),
         action("s_pat_shy", "摸摸害羞", "☺️", "pat", {
@@ -594,7 +594,7 @@
         }, [effect("badge", { anchor: "head", texts: ["·", "··", "···"], cycle: .45 })]),
         action("s_chat_answer", "正在回答", "💬", "chat", {
             offsetY: abs(-.05, 10), scaleY: abs(.06, 10), tilt: sin(.09, 5),
-        }, [symbols("💬", "✦")], {
+        }, [symbols("…", "✦")], {
             auraColor: "#6AD6FF",
         }),
         action("s_chat_error", "聊天出错", "😅", "error", {
@@ -624,12 +624,12 @@
         }),
         action("s_focus_paused", "专注暂停", "⏸", "thinking", {
             tilt: -.14, offsetY: sin(-.02, 1.4),
-        }, [badge("等你回来 ⏸", "head")], {
+        }, [badge("等你回来…", "head")], {
             backFx: [effect("pulseRing", { color: "#CBD8F3", scale: .8 })],
         }),
         action("s_short_break", "短暂休息", "☕", "stretch", {
             scaleY: sin(.105, 2.2), tilt: sin(.16, 1.1),
-        }, [symbols("☕", "♪")], {
+        }, [prop("cup", "hand", { scale: 1.35 }), symbols("♪", "✦")], {
             face: "headphones",
             backFx: [effect("stageWave")],
         }),
@@ -654,12 +654,12 @@
         }),
         action("s_remind_water", "喝水提醒", "💧", "hum", {
             tilt: pos(.22, 3.2), offsetY: pos(-.04, 3.2),
-        }, [prop("cup", "mouth", { scale: 1.5 }), effect("bubbles", { anchor: "mouth", count: 5 }), badge("喝口水💧", "head")], {
+        }, [prop("cup", "mouth", { scale: 1.5 }), effect("bubbles", { anchor: "mouth", count: 5 }), badge("喝口水～", "head")], {
             auraColor: "#6AD6FF",
         }),
         action("s_remind_eye", "护眼提醒", "👀", "thinking", {
             flip: square(1, 1.2), offsetX: sin(.08, 1.2), tilt: sin(.10, 1.2),
-        }, [symbols("👀", "🌿")], {
+        }, [rain("petals", 6, ["#7ED3A3", "#B9E6D3"]), badge("远眺一下～", "head")], {
             auraColor: "#B9E6D3",
             backFx: [effect("rainbowArch")],
         }),
@@ -689,7 +689,7 @@
         }),
         action("s_wake", "睡醒啦", "🌤️", "yawn", {
             scaleY: keys([[0, -.08], [.55, .11], [1.1, .05], [1.4, 0]]), offsetY: keys([[0, .06], [.55, -.10], [1.1, 0]]),
-        }, [symbols("☀️", "✦")], {
+        }, [symbols("✦", "✧")], {
             spriteFrames: [{ at: 0, sprite: "yawn" }, { at: .5, sprite: "stretch" }, { at: 1.0, sprite: "full" }],
             spriteLoop: 0,
             auraColor: "#FFE078",

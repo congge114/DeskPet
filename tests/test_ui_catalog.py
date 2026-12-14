@@ -167,3 +167,14 @@ def test_builtin_template_zip_can_be_downloaded_and_imported_directly(client: Te
     data = import_resp.json()
     assert data["id"] == "my_cat"
     assert set(data["sprite_urls"]) >= {"idle", "blink", "full", "pat", "sleep"}
+
+
+def test_canvas_fx_avoid_raw_os_color_emojis() -> None:
+    """Canvas FX glyphs/badges must avoid OS color emojis (e.g. 👋/🚀/👀) that clash with anime sprites."""
+    import re
+
+    emoji_re = re.compile(r"[\U0001F300-\U0001FAFF\u23F8\u2600-\u2604\u2615\u2728\uFE0F]")
+    for rel in ("static/pet-catalog.js", "static/pet-animator.js", "static/pet-fx.js"):
+        for lineno, line in enumerate((ROOT / rel).read_text(encoding="utf-8").splitlines(), 1):
+            if any(token in line for token in ("symbols(", "glyphs:", "badge(", "codex_praise:", "claude_read:")):
+                assert not emoji_re.search(line), f"Raw color emoji in canvas FX at {rel}:{lineno}: {line.strip()}"

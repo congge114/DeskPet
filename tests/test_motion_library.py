@@ -266,7 +266,7 @@ def test_extended_motion_channels_and_action_layers() -> None:
         translate: record('translate'), rotate: record('rotate'), scale: record('scale'), transform: record('transform'),
         beginPath: noop, closePath: noop, ellipse: noop, arc: noop, fill: noop,
         stroke: record('face'), moveTo: noop, lineTo: noop, fillRect: noop,
-        drawImage(image) { calls.push(['image', image.url, this.filter]); },
+        drawImage(image) { calls.push(['image', image.url, image._appliedTint || this.filter]); },
         createRadialGradient: () => ({ addColorStop: record('aura') }),
     };
     fx.registerFx('test_backdrop', (_ctx, _spec, env) => {

@@ -14,6 +14,7 @@
     <script defer src="/static/pet-catalog.js"></script>
     <script defer src="/static/pet-animator.js"></script>
     <script defer src="/static/pet-behavior.js"></script>
+    <script defer src="/static/pet-sound.js"></script>
     <script defer src="/static/settings.js"></script>
     <script defer src="/static/vendor/alpine.min.js" integrity="sha384-9Ax3MmS9AClxJyd5/zafcXXjxmwFhZCdsT6HJoJjarvCaAkJlk5QDzjLJm+Wdx5F"></script>
 </head>
@@ -107,7 +108,13 @@
                         <span class="hint" x-text="catalogStatsText"></span>
                         <span class="hint" x-text="currentCharacter.name + ' · ' + previewLabel"></span>
                     </div>
-                    <button type="button" class="btn btn-primary" @click="sendPreviewToPet()">发送到桌宠</button>
+                    <button type="button" class="btn btn-primary" x-show="!auditioningPackId"
+                            @click="sendPreviewToPet()">发送到桌宠</button>
+                </div>
+
+                <div class="quick-actions" x-show="auditioningPackId">
+                    <span class="pack-audition-step" role="status" x-text="auditionStepLabel"></span>
+                    <button type="button" class="btn btn-ghost btn-sm" @click="stopPackAudition()">停止试镜</button>
                 </div>
 
                 <div class="companion-motion-note" role="status" aria-live="polite"
@@ -368,6 +375,33 @@
                            @change="saveConfig({ pet_time_aware: $event.target.checked })">
                 </label>
 
+                <label class="toggle-row">
+                    <span><strong>离线轻柔音效</strong></span>
+                    <input type="checkbox" :checked="config.sound_enabled"
+                           @change="saveConfig({ sound_enabled: $event.target.checked })">
+                </label>
+                <div class="toggle-row sound-volume-row">
+                    <label for="sound-volume"><strong>音量</strong></label>
+                    <input id="sound-volume" type="range" min="0" max="1" step="0.01" :value="config.sound_volume"
+                           @change="saveConfig({ sound_volume: $event.target.valueAsNumber })">
+                    <button type="button" class="btn btn-ghost btn-sm" @click="testSound()">试听</button>
+                </div>
+                <label class="toggle-row">
+                    <span><strong>桌面底边自由漫步</strong></span>
+                    <input type="checkbox" :checked="config.pet_roam_enabled"
+                           @change="saveConfig({ pet_roam_enabled: $event.target.checked })">
+                </label>
+                <label class="toggle-row">
+                    <span><strong>解锁/休眠归来问候</strong></span>
+                    <input type="checkbox" :checked="config.pet_wake_greeting_enabled"
+                           @change="saveConfig({ pet_wake_greeting_enabled: $event.target.checked })">
+                </label>
+                <label class="toggle-row">
+                    <span><strong>显示常驻佩戴头饰</strong></span>
+                    <input type="checkbox" :checked="config.pet_accessory_visible"
+                           @change="saveConfig({ pet_accessory_visible: $event.target.checked })">
+                </label>
+
                 <div class="quick-actions" x-show="config.companion_mode === 'pet'">
                     <button type="button" class="btn btn-ghost" @click="sendAction('interact')">逗一下桌宠</button>
                     <button type="button" class="btn btn-ghost" @click="sendAction('edge_walk')">让她去趴墙</button>
@@ -504,6 +538,46 @@
                     <input type="checkbox" :checked="config.reminder_mute_during_focus"
                            @change="saveConfig({ reminder_mute_during_focus: $event.target.checked })">
                 </label>
+            </article>
+            <article class="card bond-diary-card">
+                <div class="card-head">
+                    <div>
+                        <h2>💝 羁绊成长与陪伴日记</h2>
+                        <span class="hint" x-text="currentCharacter.name + ' · Lv.' + currentBond.level + ' ' + currentBond.title"></span>
+                    </div>
+                    <span class="hint" x-text="currentBond.xp + ' / ' + (currentBond.next_level_xp || currentBond.xp) + ' XP'"></span>
+                </div>
+                <progress class="bond-diary-progress" :value="currentBond.xp"
+                          :max="currentBond.next_level_xp || currentBond.xp || 1" aria-label="羁绊成长进度"></progress>
+                <div class="settings-accessories" role="group" aria-label="选择头饰">
+                    <button type="button" class="btn btn-ghost btn-sm"
+                            :aria-pressed="(currentBond.equipped_accessory || 'none') === 'none'" @click="equipAccessory('none')">不佩戴</button>
+                    <template x-for="acc in companionState.accessory_catalog.filter(item => item.id !== 'none')" :key="acc.id">
+                        <button type="button" class="btn btn-ghost btn-sm" :disabled="!currentBond.unlocked_accessories.includes(acc.id)"
+                                :aria-pressed="currentBond.equipped_accessory === acc.id" @click="equipAccessory(acc.id)">
+                            <span x-text="acc.label || acc.name || acc.id"></span>
+                            <small x-text="(currentBond.unlocked_accessories.includes(acc.id) ? '' : '🔒 ') + 'Lv.' + (acc.unlock_level ?? acc.level ?? acc.required_level)"></small>
+                        </button>
+                    </template>
+                </div>
+                <table class="bond-diary-table">
+                    <caption>最近 7 天</caption>
+                    <thead>
+                        <tr><th scope="col">日期</th><th scope="col">专注</th><th scope="col">喝水</th><th scope="col">摸头</th><th scope="col">待办</th></tr>
+                    </thead>
+                    <tbody>
+                        <template x-for="day in companionState.recent_days.slice(0, 7)" :key="day.date || day.day">
+                            <tr>
+                                <th scope="row" x-text="day.date || day.day"></th>
+                                <td x-text="day.pomodoros ?? 0"></td>
+                                <td x-text="day.water_cups ?? 0"></td>
+                                <td x-text="day.pats ?? 0"></td>
+                                <td x-text="day.todos_done ?? 0"></td>
+                            </tr>
+                        </template>
+                        <tr x-show="!companionState.recent_days.length"><td colspan="5">暂无陪伴记录</td></tr>
+                    </tbody>
+                </table>
             </article>
         </section>
 
@@ -670,10 +744,70 @@
                                 <strong x-text="pack.name"></strong>
                                 <small x-text="pack.id + ' · ' + Object.keys(pack.sprites || {}).length + ' 张立绘'"></small>
                             </div>
-                            <button type="button" class="btn btn-ghost btn-sm" @click="saveConfig({ pet_character: pack.id })">使用</button>
-                            <button type="button" class="btn btn-danger-ghost btn-sm" @click="deleteCharacterPack(pack.id)">删除</button>
+                            <div class="custom-pack-actions">
+                                <button type="button" class="btn btn-ghost btn-sm" @click="startPackAudition(pack.id)">🎬 试镜</button>
+                                <button type="button" class="btn btn-ghost btn-sm" :aria-expanded="editingPack?.id === pack.id"
+                                        :disabled="editPackBusy" @click="openPackEditor(pack)">⚙️ 调参</button>
+                                <button type="button" class="btn btn-ghost btn-sm" @click="exportPackZip(pack.id)">📦 导出</button>
+                                <button type="button" class="btn btn-ghost btn-sm" @click="saveConfig({ pet_character: pack.id })">使用</button>
+                                <button type="button" class="btn btn-danger-ghost btn-sm" @click="deleteCharacterPack(pack.id)">删除</button>
+                            </div>
                         </div>
                     </template>
+                    <div x-show="editingPack">
+                        <template x-if="editingPack">
+                            <form class="form-stack custom-pack-editor" @submit.prevent="savePackEditor()">
+                                <strong x-text="'调参 / 台词编辑 · ' + editingPack.id"></strong>
+                                <div class="pack-mouth-calibration">
+                                    <span class="field-label">点击立绘标记嘴部位置</span>
+                                    <div class="pack-mouth-preview">
+                                        <img :src="editingPack.idleUrl" :alt="editingPack.name" draggable="false"
+                                             @click="pickMouthPoint($event)">
+                                        <span class="pack-mouth-dot" aria-hidden="true"
+                                              :style="{ left: editingPack.mouthX + '%', top: editingPack.mouthY + '%' }"></span>
+                                    </div>
+                                    <small class="hint" x-text="editingPack.mouthX + '% · ' + editingPack.mouthY + '%'"></small>
+                                </div>
+                                <div class="two-input-row">
+                                    <label class="text-field">
+                                        <span>角色名称</span>
+                                        <input type="text" x-model="editingPack.name" maxlength="32" required>
+                                    </label>
+                                    <label class="text-field">
+                                        <span>性格标签</span>
+                                        <input type="text" x-model="editingPack.personality" maxlength="36">
+                                    </label>
+                                </div>
+                                <label class="text-field">
+                                    <span>主题色（避开纯红）</span>
+                                    <input type="color" x-model="editingPack.accent" class="color-picker">
+                                </label>
+                                <label class="text-field">
+                                    <span>AI 聊天专属人设</span>
+                                    <textarea x-model="editingPack.system_prompt" maxlength="600" rows="2"></textarea>
+                                </label>
+                                <span class="hint">台词每行一句</span>
+                                <label class="text-field">
+                                    <span>开场问候</span>
+                                    <textarea x-model="editingPack.greeting" rows="2"></textarea>
+                                </label>
+                                <label class="text-field">
+                                    <span>日常闲聊</span>
+                                    <textarea x-model="editingPack.chatter" rows="2"></textarea>
+                                </label>
+                                <label class="text-field">
+                                    <span>摸头台词</span>
+                                    <textarea x-model="editingPack.pat" rows="2"></textarea>
+                                </label>
+                                <div class="quick-actions">
+                                    <button type="submit" class="btn btn-primary btn-sm" :disabled="editPackBusy"
+                                            x-text="editPackBusy ? '保存中…' : '保存'"></button>
+                                    <button type="button" class="btn btn-ghost btn-sm" :disabled="editPackBusy"
+                                            @click="editingPack = null">取消</button>
+                                </div>
+                            </form>
+                        </template>
+                    </div>
                 </div>
             </article>
         </section>

@@ -9,6 +9,7 @@
         else if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(id);
     };
     const art = window.DeskPetArt;
+    const sound = window.DeskPetSound;
     const behavior = window.DeskPetBehavior;
     const WALK_SPEED_PX_PER_SEC = 210;
     const petScales = { sm: .85, md: 1, lg: 1.18 };
@@ -134,7 +135,13 @@
             let behaviorInterval, helloTimer, holdTimer, stareTimer, tickleTimer, chatPoseTimer, focusStartTimer;
             let edgeTimer, peekTimer, peekEndTimer, autoCollapseTimer, blurTimer, walkFrame, wakeFrame, resolveWakeFrame;
             let walkEpoch = 0, lastClickAt = -Infinity;
+            let roamTimer, roamEpoch = null;
+            let wakeGreetingRequest, welcomeBackPending = false;
             let recentIdlePicks = [], tickleEvents = [], lastTickleAt = -Infinity, lastLateNightAt = -Infinity;
+            let cachedCompSigKey = "";
+            let cachedCompSigActions = [];
+            let cachedCompSharedActions = null;
+            let cachedMoodGroups = null;
             const giftedVersions = new Set();
             const shakeDetector = behavior?.createShakeDetector();
             let sequencer;
@@ -169,6 +176,19 @@
                 reducedMotionActive: reducedMotion.matches,
                 pinnedMood: "idle",
                 actionError: "",
+                companionState: {
+                    bonds: {}, accessory_catalog: [],
+                    today: {
+                        pats: 0, actions: 0, toys: 0, chats: 0, pomodoros: 0, water_cups: 0,
+                        eye_breaks: 0, stretch_breaks: 0, todos_done: 0,
+                    },
+                    recent_days: [], todos: [], goodnight: null,
+                },
+                showBondDrawer: false,
+                todoInput: "",
+                todoBusy: false,
+                breakPickPending: false,
+                clipBusy: false,
                 speaking: false,
                 dragging: false,
                 confirmQuit: false,
@@ -233,6 +253,7 @@
                     reducedMotion.addEventListener("change", this._motionListener = () => {
                         this.reducedMotionActive = reducedMotion.matches;
                         animator?.setReducedMotion?.(reducedMotion.matches);
+                        if (reducedMotion.matches) this.cancelDesktopRoam();
                         this.scheduleIdleAction();
                         this.touchActivity();
                         if (reducedMotion.matches && this.edgeState !== "none") this.leaveEdgeCling({ hop: false });
@@ -275,7 +296,10 @@
                         this.$watch(key, () => this.queueHitRects());
                     }
                     this.$watch("chatterLine", () => { if (this.platform === "windows") this.queueHitRects(); });
-                    this.$watch("idleActionEligible", () => this.scheduleIdleAction());
+                    this.$watch("idleActionEligible", (eligible) => {
+                        this.scheduleIdleAction();
+                        if (eligible) this.scheduleRoam();
+                    });
                     this.$watch("canPlayIdle", (eligible) => {
                         if (!eligible) this.clearPat();
                     });
@@ -307,7 +331,7 @@
                     this.syncWindowSize();
                     this.refreshDesktop();
                     this.loadInitialState().then(() => {
-                        if (!stopped) helloTimer = setTimeout(() => this.playBehavior("hello"), 1200);
+                        if (!stopped) helloTimer = setTimeout(() => this.greetAfterWake(), 1200);
                     });
                     this.scheduleIdleAction();
                     this.touchActivity();
@@ -317,12 +341,13 @@
 
                 async loadInitialState() {
                     try {
-                        const [packsData, config, pomo, rem, update] = await Promise.all([
+                        const [packsData, config, pomo, rem, update, cs] = await Promise.all([
                             request("/api/characters").catch(() => ({ custom_packs: [] })),
                             request("/api/config"),
                             request("/api/pomodoro/status").catch(() => null),
                             request("/api/reminders/status").catch(() => null),
                             request("/api/update/status").catch(() => null),
+                            request("/api/companion-state").catch(() => null),
                         ]);
                         if (stopped) return;
                         this.applyCustomCharacters(packsData?.custom_packs || []);
@@ -330,6 +355,7 @@
                         if (pomo) this.pomodoro = pomo;
                         if (rem) this.reminders = rem;
                         if (update) this.updateState = update;
+                        if (cs) this.companionState = cs;
                         if (config.auto_check_updates !== false && this.updateState.state === "idle") {
                             this.updateCheckTimer = setTimeout(() => {
                                 if (!stopped && this.updateState.state === "idle") this.checkForUpdates(false);
@@ -347,7 +373,7 @@
                     stopped = true;
                     for (const timer of [reconnectTimer, speakTimer, quitTimer, idleActionTimer,
                         patHoverTimer, patTimer, chatterTimer, interactTimer, edgeTimer, peekTimer, peekEndTimer,
-                        autoCollapseTimer, blurTimer, panelCloseTimer, patComboTimer, this.updateCheckTimer,
+                        autoCollapseTimer, blurTimer, panelCloseTimer, patComboTimer, roamTimer, this.updateCheckTimer,
                         helloTimer, holdTimer, stareTimer, tickleTimer, chatPoseTimer, focusStartTimer]) clearTimeout(timer);
                     this.stopBehaviorTimer();
                     this.cancelBehavior();
@@ -392,27 +418,52 @@
                 get characterList() { void this.characterVersion; return Object.values(this.characters); },
                 get interactAction() { return this.character.interactActions[this.interactIndex]; },
                 get signatureActionList() {
-                    return this.character.signatureActions
-                        .map((id) => art.getAction(id))
-                        .filter(Boolean);
+                    const key = `${this.characterId}:${this.characterVersion}`;
+                    if (key !== cachedCompSigKey) {
+                        cachedCompSigKey = key;
+                        cachedCompSigActions = Object.freeze(
+                            this.character.signatureActions.map((id) => art.getAction(id)).filter(Boolean),
+                        );
+                    }
+                    return cachedCompSigActions;
                 },
                 get sharedActionList() {
-                    return art.listActions({ scope: "shared", category: "shared" }).map((action) => ({ ...action }));
+                    if (!cachedCompSharedActions) {
+                        cachedCompSharedActions = Object.freeze(art.listActions({ scope: "shared", category: "shared" }));
+                    }
+                    return cachedCompSharedActions;
                 },
                 get moodGroups() {
-                    return [
-                        { id: "positive", label: "积极" },
-                        { id: "calm", label: "平静" },
-                        { id: "low", label: "低落" },
-                    ].map((group) => ({
-                        ...group,
-                        items: this.moodPresets.filter((item) => item.group === group.id),
-                    }));
+                    if (!cachedMoodGroups) {
+                        cachedMoodGroups = Object.freeze([
+                            { id: "positive", label: "积极" },
+                            { id: "calm", label: "平静" },
+                            { id: "low", label: "低落" },
+                        ].map((group) => Object.freeze({
+                            ...group,
+                            items: Object.freeze(this.moodPresets.filter((item) => item.group === group.id)),
+                        })));
+                    }
+                    return cachedMoodGroups;
                 },
                 get activeReminder() { return this.reminders?.active_reminder || null; },
                 get livelinessLevel() { return this.config.pet_liveliness ?? "normal"; },
                 get autoSleepEnabled() { return this.config.pet_auto_sleep !== false; },
                 get timeAwareEnabled() { return this.config.pet_time_aware !== false; },
+                get roamEnabled() { return this.config.pet_roam_enabled === true; },
+                get wakeGreetingEnabled() { return this.config.pet_wake_greeting_enabled !== false; },
+                get soundEnabled() { return this.config.sound_enabled === true; },
+                get accessoryVisible() { return this.config.pet_accessory_visible !== false; },
+                get currentBond() {
+                    return this.companionState.bonds?.[this.characterId] || {
+                        xp: 0, level: 1, title: "初次相伴", next_level_xp: 25,
+                        unlocked_accessories: ["sprout"], equipped_accessory: "none",
+                    };
+                },
+                get equippedAccessory() {
+                    return this.accessoryVisible ? (this.currentBond.equipped_accessory || "none") : "none";
+                },
+                get activeTodosCount() { return this.companionState.todos.filter((todo) => !todo.done).length; },
                 get contextPose() {
                     return behavior?.classifyContext({
                         view: this.view, reminderKind: this.activeReminder?.kind,
@@ -445,7 +496,7 @@
                 get animationKey() {
                     return [this.characterId, this.characterVersion, this.mood, this.edgeSide, this.edgeMood, this.walkFacing, this.speaking,
                         this.mode, this.desktopMode, this.companionVisible, this.bubbleSide, this.bubbleVSide,
-                        this.patCombo, this.mood === "chat" ? this.speechSeed : 0].join(":");
+                        this.patCombo, this.equippedAccessory, this.mood === "chat" ? this.speechSeed : 0].join(":");
                 },
                 get hitLayoutKey() {
                     return [this.platform, this.mode, this.view, this.panelTab, Boolean(this.activeReminder),
@@ -515,6 +566,7 @@
                         edgeMood: this.edgeMood,
                         walkFacing: this.walkFacing, speaking: this.speaking, runPhase: "idle",
                         bubbleSide: this.bubbleSide, patCombo: this.patCombo, chatVariant: this.speechSeed,
+                        accessory: this.equippedAccessory,
                     });
                     animator.setActive(!animationsPaused);
                 },
@@ -541,6 +593,7 @@
                     } else this.resumeAnimations();
                 },
                 pauseIdleForDrag() {
+                    this.cancelDesktopRoam();
                     for (const timer of [idleActionTimer, interactTimer, chatterTimer, speakTimer]) clearTimeout(timer);
                     this.idleAction = this.interactPose = null;
                     this.interactSpeech = this.chatterLine = this.outgoingChatterLine = "";
@@ -548,6 +601,7 @@
                     this.clearPat();
                 },
                 pauseAnimations({ resetEdge = true } = {}) {
+                    this.cancelDesktopRoam();
                     this.stopBehaviorTimer();
                     this.cancelBehavior();
                     const keepEdgeCling = !resetEdge && this.edgeState === "clinging" && Boolean(this.edgeSide);
@@ -586,6 +640,7 @@
                 resumeAnimations() {
                     if (!animationsPaused) {
                         this.startBehaviorTimer();
+                        this.scheduleRoam();
                         return;
                     }
                     animationsPaused = false;
@@ -691,8 +746,12 @@
                     this.chatterLine = "";
                 },
 
-                playSignatureAction(actionId, customSpeech = null) {
+                playSignatureAction(actionId, customSpeech = null, recordInteraction = true) {
                     if (stopped) return;
+                    if (recordInteraction) {
+                        sound?.play?.("click");
+                        this.recordBondEvent("action");
+                    }
                     if (this.edgeState !== "none") this.leaveEdgeCling();
                     this.touchActivity();
                     this.interactPose = actionId;
@@ -704,17 +763,72 @@
                         const seed = hasActionLine || idx < 0 ? ++this.speechSeed : idx;
                         speech = art.buildSpeechLine(this.characterId, kind, seed);
                     }
+                    this.showInteractionLine(speech);
+                    clearTimeout(interactTimer);
+                    interactTimer = setTimeout(() => { this.interactPose = null; }, 3800);
+                },
+
+                showInteractionLine(speech) {
                     this.speak();
                     if (this.view === "collapsed") this.showChatter("interact", 4200, null, speech);
                     else {
                         this.interactSpeech = speech;
                         this.panelActivity();
+                        clearTimeout(chatterTimer);
+                        chatterTimer = setTimeout(() => {
+                            if (this.interactSpeech === speech) this.interactSpeech = "";
+                        }, 3800);
                     }
-                    clearTimeout(interactTimer);
-                    interactTimer = setTimeout(() => {
-                        this.interactPose = null;
-                        this.interactSpeech = "";
-                    }, 3800);
+                },
+
+                async recordBondEvent(kind) {
+                    const characterId = this.characterId;
+                    const res = await request("/api/companion-state/event", "POST", {
+                        kind, character_id: characterId,
+                    }).catch(() => null);
+                    if (stopped || !res?.leveled_up) return;
+                    sound?.play?.("level_up");
+                    if (this.characterId === characterId) this.showInteractionLine(`✨ 羁绊升级到 Lv.${res.new_level}！`);
+                },
+
+                async equipAccessory(accId) {
+                    this.actionError = "";
+                    try {
+                        const res = await request("/api/companion-state/accessory", "POST", {
+                            character_id: this.characterId, accessory_id: accId,
+                        });
+                        this.updateCompanionState(res);
+                        sound?.play?.("click");
+                    } catch (error) {
+                        this.reportError("更换头饰失败", error);
+                    }
+                },
+
+                tossToy() {
+                    if (stopped) return;
+                    const toys = { codex: "coffee_bean", gemini: "banana", claude: "yarn_ball" };
+                    if (this.edgeState !== "none") this.leaveEdgeCling();
+                    this.touchActivity();
+                    animator?.launchToy?.(toys[this.characterId] ?? "star_ball");
+                    sound?.play?.("toy_throw");
+                    setTimeout(() => { if (!stopped) sound?.play?.("toy_catch"); }, 850);
+                    this.showInteractionLine("接住啦！再来一次～ ✨");
+                    this.recordBondEvent("toy");
+                },
+
+                async sayGoodnight() {
+                    this.actionError = "";
+                    try {
+                        const res = await request("/api/goodnight", "POST", {
+                            character_id: this.characterId, pose: "s_asleep", note: this.todoInput.trim() || "",
+                        });
+                        if (stopped) return;
+                        this.updateCompanionState(res);
+                        this.selectPinnedMood("sleepy", "晚安啦～明天见，我会记住此刻陪你醒来 🌙");
+                        sound?.play?.("pomodoro_done");
+                    } catch (error) {
+                        this.reportError("保存晚安失败", error);
+                    }
                 },
 
                 triggerSignatureInteract() {
@@ -877,6 +991,8 @@
                         clearTimeout(patComboTimer);
                         patComboTimer = setTimeout(() => { this.patCombo = 0; }, 12000);
                         this.showChatter(this.patCombo > 1 ? "pat_combo" : "pat", 2800);
+                        sound?.play?.(this.patCombo > 1 ? "pat_combo" : "pat");
+                        this.recordBondEvent("pat");
                         if (this.patCombo === 6) this.playBehavior("pat_melt");
                         patReadyAt = now + 1600;
                         clearTimeout(patTimer);
@@ -1029,10 +1145,99 @@
                         this.reportError("清空对话失败", error);
                     }
                 },
-                async startPomodoro() {
+                async askClipboard(mode = "explain") {
+                    if (this.clipBusy || this.chatSending) return;
+                    this.clipBusy = true;
+                    const readText = (result) => (typeof result === "string" ? result : result?.text)?.trim() || "";
+                    try {
+                        let text = "";
+                        try {
+                            const result = window.pywebview?.api?.read_clipboard_text
+                                ? await nativeCall("read_clipboard_text")
+                                : await request("/api/clipboard/read", "POST");
+                            text = readText(result);
+                        } catch {}
+                        if (!text) text = readText(await navigator.clipboard?.readText?.());
+                        if (!text) {
+                            this.actionError = "剪贴板里暂时没有可读取的文字";
+                            return;
+                        }
+                        if (stopped || this.chatSending) return;
+                        const prompts = {
+                            explain: "请简明解释以下内容：\n",
+                            translate: "请翻译以下内容（中英互译）：\n",
+                            polish: "请润色以下文字使其更流畅自然：\n",
+                            summarize: "请用 3 条要点总结以下内容：\n",
+                        };
+                        this.chatInput = (prompts[mode] ?? prompts.explain) + text;
+                        await this.sendChat();
+                    } catch {
+                        this.actionError = "剪贴板里暂时没有可读取的文字";
+                    } finally {
+                        this.clipBusy = false;
+                    }
+                },
+                updateCompanionState(res) {
+                    if (!stopped) this.companionState = res.state ?? res.companion_state ?? res;
+                },
+                async addTodo() {
+                    const text = this.todoInput.trim();
+                    if (!text || this.todoBusy || this.activeTodosCount >= 5) return;
+                    this.todoBusy = true;
                     this.actionError = "";
                     try {
-                        const pomodoro = await request("/api/pomodoro/start", "POST", { phase: this.pomoStartPhase });
+                        const res = await request("/api/todos", "POST", { text });
+                        this.updateCompanionState(res);
+                        this.todoInput = "";
+                        sound?.play?.("click");
+                    } catch (error) {
+                        this.reportError("添加待办失败", error);
+                    } finally {
+                        this.todoBusy = false;
+                    }
+                },
+                async toggleTodo(todo) {
+                    if (this.todoBusy) return;
+                    this.todoBusy = true;
+                    this.actionError = "";
+                    try {
+                        const res = await request(`/api/todos/${encodeURIComponent(todo.id)}`, "PATCH", {
+                            done: !todo.done, character_id: this.characterId,
+                        });
+                        this.updateCompanionState(res);
+                        if (res.awarded) {
+                            sound?.play?.("todo_done");
+                            this.playSignatureAction("u_cheer", "太棒啦！「" + todo.text + "」搞定！给你撒礼花 🎉", false);
+                        }
+                    } catch (error) {
+                        this.reportError("更新待办失败", error);
+                    } finally {
+                        this.todoBusy = false;
+                    }
+                },
+                async deleteTodo(todoId) {
+                    if (this.todoBusy) return;
+                    this.todoBusy = true;
+                    this.actionError = "";
+                    try {
+                        const res = await request(`/api/todos/${encodeURIComponent(todoId)}`, "DELETE");
+                        this.updateCompanionState(res);
+                    } catch (error) {
+                        this.reportError("删除待办失败", error);
+                    } finally {
+                        this.todoBusy = false;
+                    }
+                },
+                pinTodoToPomodoro(todo) {
+                    this.pomoStartPhase = "focus";
+                    return this.startPomodoro(todo.text);
+                },
+                async startPomodoro(taskLabel) {
+                    this.actionError = "";
+                    try {
+                        const pomodoro = await request("/api/pomodoro/start", "POST", {
+                            phase: this.pomoStartPhase, task_label: taskLabel,
+                        });
                         if (stopped) return;
                         this.pomodoro = pomodoro;
                         this.leaveEdgeCling({ hop: false });
@@ -1068,9 +1273,28 @@
                     try {
                         this.reminders = await request("/api/reminders/ack", "POST", { kind });
                         this.playSignatureAction(kind === "water" ? "full" : "pass",
-                            kind === "water" ? `喝水打卡成功！今日已喝 ${this.reminders.water_cups_today} 杯 💧` : "太棒了，健康打卡完成 ✨");
+                            kind === "water" ? `喝水打卡成功！今日已喝 ${this.reminders.water_cups_today} 杯 💧` : "太棒了，健康打卡完成 ✨", false);
                     } catch (error) {
                         this.reportError("打卡失败", error);
+                    }
+                },
+                async pickBreakActivity(kind) {
+                    if (!this.breakPickPending) return;
+                    this.breakPickPending = false;
+                    this.actionError = "";
+                    try {
+                        this.reminders = await request("/api/reminders/ack", "POST", { kind });
+                        if (stopped) return;
+                        const lines = {
+                            water: "喝杯水，慢慢放松一下 💧",
+                            eye: "看看远处，让眼睛歇一会儿 👀",
+                            stretch: "伸个懒腰，活动一下肩颈 🤸",
+                        };
+                        sound?.play?.("reminder");
+                        this.playSignatureAction(`s_remind_${kind}`, lines[kind], false);
+                    } catch (error) {
+                        this.breakPickPending = true;
+                        this.reportError("休息打卡失败", error);
                     }
                 },
                 async snoozeReminder(kind = "water") {
@@ -1095,9 +1319,13 @@
                         this.leaveEdgeCling();
                         this.bubbleVSide = "bottom";
                     }
-                    if (settings.pet_edge_cling_enabled === false && this.edgeState !== "none") this.leaveEdgeCling();
+                    if (settings.pet_edge_cling_enabled === false && this.edgeSide) this.leaveEdgeCling();
                     if (settings.pet_chatter_enabled === false) this.clearChatter();
                     this.config = { ...previous, ...settings };
+                    sound?.setEnabled?.(this.soundEnabled);
+                    sound?.setVolume?.(Number(this.config.sound_volume ?? 0.35));
+                    if (this.roamEnabled && previous.pet_roam_enabled !== true) this.scheduleRoam();
+                    if (!this.roamEnabled) this.cancelDesktopRoam();
                     if (this.mode !== previousMode) {
                         this.syncAnimationVisibility();
                         lastHitRects = null;
@@ -1252,6 +1480,7 @@
                     this.confirmQuit = false;
                     clearTimeout(quitTimer);
                     if (opening) {
+                        this.cancelDesktopRoam();
                         this.speechSeed++;
                         this.interactSpeech = "";
                         this.clearChatter();
@@ -1279,6 +1508,7 @@
                     }
                 },
                 toggleBubble() {
+                    sound?.play?.("click");
                     if (this.mode === "pet") animator?.triggerClickFeedback?.();
                     if (this.edgeState !== "none" || this.waking) return this.leaveEdgeCling({ openBubble: true });
                     if (this.view !== "collapsed") this.collapse();
@@ -1501,6 +1731,109 @@
                     if (previousDepth === "asleep") this.playBehavior("wake_up");
                     if (previousDepth === "sleepy" || previousDepth === "asleep") this.scheduleIdleAction();
                     this.scheduleIdleEdge();
+                    this.scheduleRoam();
+                },
+                scheduleRoam() {
+                    clearTimeout(roamTimer);
+                    if (stopped || animationsPaused || reducedMotion.matches || !this.roamEnabled ||
+                        !this.canPlayIdle || pointer || this.edgeState !== "none" ||
+                        this.pinnedMood !== "idle" || this.pomodoro.running) return;
+                    roamTimer = setTimeout(() => this.startDesktopRoam(), randomDelay(25000, 45000));
+                },
+                cancelDesktopRoam() {
+                    clearTimeout(roamTimer);
+                    if (roamEpoch === null) return;
+                    const ownsWalk = roamEpoch === walkEpoch;
+                    roamEpoch = null;
+                    if (!ownsWalk) return;
+                    ++walkEpoch;
+                    cancelFrame(walkFrame);
+                    if (this.edgeState === "walking") {
+                        this.edgeState = "none";
+                        this.walkFacing = null;
+                    }
+                },
+                async startDesktopRoam() {
+                    const canStart = () => !stopped && this.roamEnabled && this.canPlayIdle &&
+                        !pointer && this.edgeState === "none" && !reducedMotion.matches &&
+                        this.pinnedMood === "idle" && !this.pomodoro.running;
+                    if (!canStart() || roamEpoch !== null) return;
+                    clearTimeout(roamTimer);
+                    const epoch = roamEpoch = ++walkEpoch;
+                    const valid = () => !stopped && epoch === walkEpoch;
+                    try {
+                        await resizeQueue;
+                        await edgeMotion.catch(() => {});
+                        if (!valid() || !canStart()) return;
+                        const bounds = await this.getCompanionBounds();
+                        if (!valid() || !canStart()) return;
+                        if (!bounds?.ok) throw new Error("无法读取窗口位置");
+                        const pet = petScreenRect(bounds, this.bubbleSide, this.bubbleVSide, this.petScale);
+                        if (this.platform === "windows" && onSecondaryScreen(bounds, pet)) return;
+                        const minX = 12;
+                        const maxX = Math.max(minX, wallX("right", bounds) - 12);
+                        const distance = randomDelay(90, 220);
+                        let direction = Math.random() < .5 ? -1 : 1;
+                        const leftSpace = bounds.x - minX;
+                        const rightSpace = maxX - bounds.x;
+                        if (direction < 0 && leftSpace < distance && rightSpace > leftSpace ||
+                            direction > 0 && rightSpace < distance && leftSpace > rightSpace) direction *= -1;
+                        const targetX = clampPosition(Math.round(bounds.x + direction * distance), minX, maxX);
+                        if (targetX === bounds.x) return;
+                        this.cancelBehavior();
+                        this.edgeState = "walking";
+                        this.walkFacing = targetX < bounds.x ? "left" : "right";
+                        let position = bounds.x;
+                        let sent = bounds.x;
+                        let previousTime = performance.now();
+                        const step = async (time) => {
+                            if (!valid()) return;
+                            if (animationsPaused || pointer || reducedMotion.matches || !this.roamEnabled ||
+                                this.view !== "collapsed" || this.pinnedMood !== "idle" || this.pomodoro.running) {
+                                this.cancelDesktopRoam();
+                                return;
+                            }
+                            const remaining = targetX - position;
+                            const elapsed = Math.max(0, Math.min(time - previousTime, 64));
+                            position += Math.sign(remaining) * Math.min(Math.abs(remaining), WALK_SPEED_PX_PER_SEC * .65 * elapsed / 1000);
+                            previousTime = time;
+                            const nextX = clampPosition(Math.round(position), minX, maxX);
+                            if (nextX !== sent) {
+                                sent = nextX;
+                                try {
+                                    edgeMotion = this.moveCompanion(nextX, bounds.y, false, this.bubbleSide, this.bubbleVSide);
+                                    if (!(await edgeMotion)?.ok) throw new Error("无法移动桌宠");
+                                } catch (error) {
+                                    if (valid()) {
+                                        this.cancelDesktopRoam();
+                                        this.edgeMoveFailed(error);
+                                    }
+                                    return;
+                                }
+                            }
+                            if (!valid()) return;
+                            if (position !== targetX) {
+                                walkFrame = requestFrame(step);
+                                return;
+                            }
+                            this.cancelDesktopRoam();
+                            if (this.chatterEnabled && Math.random() < .35) {
+                                this.showChatter(Math.random() < .5 ? "u_wonder" : "u_wave", 2800);
+                            }
+                            this.scheduleRoam();
+                        };
+                        walkFrame = requestFrame(step);
+                    } catch (error) {
+                        if (valid()) {
+                            this.cancelDesktopRoam();
+                            this.edgeMoveFailed(error);
+                        }
+                    } finally {
+                        if (valid() && this.edgeState === "none") {
+                            roamEpoch = null;
+                            this.scheduleRoam();
+                        }
+                    }
                 },
                 scheduleIdleEdge() {
                     clearTimeout(edgeTimer);
@@ -1512,12 +1845,15 @@
                     }, Math.max(0, this.lastActiveAt + this.edgeClingDelayMs - Date.now()));
                 },
                 async startEdgeWalk(preferredEdge = null) {
+                    this.cancelDesktopRoam();
                     if (stopped || !this.canPlayIdle || pointer) return;
                     this.cancelBehavior();
                     const epoch = ++walkEpoch;
                     const valid = () => !stopped && epoch === walkEpoch;
                     try {
                         await resizeQueue;
+                        await edgeMotion.catch(() => {});
+                        if (!valid()) return;
                         const bounds = await this.getCompanionBounds();
                         if (!valid() || !this.canPlayIdle || pointer) return;
                         if (!bounds?.ok) throw new Error("无法读取窗口位置");
@@ -1651,6 +1987,7 @@
                     } while (progress < 1);
                 },
                 async leaveEdgeCling({ openBubble = false, hop = true } = {}) {
+                    if (roamEpoch !== null) this.cancelDesktopRoam();
                     ++walkEpoch;
                     cancelFrame(walkFrame);
                     clearTimeout(peekTimer);
@@ -1692,6 +2029,7 @@
 
                 pointerDown(event, options = {}) {
                     if (event.button !== 0 || !event.isPrimary || pointer) return;
+                    this.cancelDesktopRoam();
                     try { event.currentTarget?.setPointerCapture?.(event.pointerId); } catch {}
                     const drag = pointer = {
                         id: event.pointerId, x: event.screenX, y: event.screenY, dx: 0, dy: 0,
@@ -1944,10 +2282,37 @@
                     });
                     socket.addEventListener("error", () => socket.close());
                 },
+                async greetAfterWake(welcomeBack = false) {
+                    if (stopped) return;
+                    welcomeBackPending ||= welcomeBack;
+                    if (wakeGreetingRequest) return;
+                    wakeGreetingRequest = request("/api/goodnight/consume", "POST", {}).catch(() => null);
+                    const result = await wakeGreetingRequest;
+                    const returning = welcomeBackPending;
+                    wakeGreetingRequest = null;
+                    welcomeBackPending = false;
+                    if (stopped || (returning && !this.wakeGreetingEnabled)) return;
+                    if ((returning || result?.consumed) && this.edgeState !== "none") this.leaveEdgeCling({ hop: false });
+                    if (result?.consumed && result.bookmark) {
+                        const note = result.bookmark.note;
+                        const line = note ? `早安～昨晚记着「${note}」，我醒来陪你啦 ☀️` : "早安！昨晚睡得好香，今天也一起加油 ☀️";
+                        this.playBehavior("wake_up");
+                        this.showChatter("s_wake", 6000, null, line);
+                    } else {
+                        this.playBehavior("hello");
+                        if (returning) {
+                            this.showChatter("greeting", 5000, null, "欢迎回来！刚离开一会儿我就探头等你啦 ✨");
+                        }
+                    }
+                },
                 handleEvent({ event, payload }) {
                     if (stopped) return;
                     if (event === "config.updated") {
                         this.applyConfig(payload);
+                    } else if (event === "system.wake") {
+                        if (!this.wakeGreetingEnabled) return;
+                        clearTimeout(helloTimer);
+                        return this.greetAfterWake(true);
                     } else if (event === "update.status" && payload) {
                         const becameAvailable = this.updateState.state !== "available" && payload.state === "available";
                         this.updateState = payload;
@@ -1958,24 +2323,30 @@
                         this.handleRemoteAction(payload.action, payload.speech || null);
                     } else if (event === "characters.updated") {
                         this.applyCustomCharacters(payload?.custom_packs || []);
+                    } else if (event === "companion.state" && payload) {
+                        this.companionState = payload;
                     } else if (event === "pomodoro.updated" && payload) {
                         this.pomodoro = payload;
                     } else if (event === "pomodoro.completed" && payload) {
                         this.pomodoro = payload;
                         this.pomoStartPhase = payload.next_phase || "short_break";
                         const finishedFocus = payload.finished_phase === "focus";
+                        sound?.play?.("pomodoro_done");
                         const line = finishedFocus
                             ? `🍅 第 ${payload.completed_sessions} 轮专注完成！快休息一下喝口水吧 ✨`
                             : "☕ 休息结束，随时可以开启下一轮专注！";
-                        if (finishedFocus) this.playBehavior("session_done");
-                        else this.playSignatureAction("pass", line);
+                        if (finishedFocus) {
+                            this.breakPickPending = true;
+                            this.playBehavior("session_done");
+                        } else this.playSignatureAction("pass", line, false);
                         if (this.view === "collapsed") this.showChatter(finishedFocus ? "s_session_done" : "full", 6000, null, line);
                     } else if (event === "reminder.updated" && payload) {
                         this.reminders = payload;
                     } else if (event === "reminder.triggered" && payload) {
                         this.reminders = { ...this.reminders, active_reminder: payload };
+                        sound?.play?.("reminder");
                         if (this.edgeState !== "none") this.leaveEdgeCling({ openBubble: false, hop: true });
-                        this.playSignatureAction(payload.pose || "hum", payload.message);
+                        this.playSignatureAction(payload.pose || "hum", payload.message, false);
                         if (this.view === "collapsed") this.showChatter("interact", 7000, null, payload.message);
                     }
                 },

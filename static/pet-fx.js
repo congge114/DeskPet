@@ -11,15 +11,20 @@
     const fx = new Map();
     const props = new Map();
     const faces = new Map();
+    const accessories = new Map();
+    const TOY_KINDS = Object.freeze(["coffee_bean", "banana", "yarn_ball", "star_ball"]);
     const registerFx = (type, fn) => fx.set(type, fn);
     const registerProp = (id, fn) => props.set(id, fn);
     const registerFace = (id, fn) => faces.set(id, fn);
+    const registerAccessory = (id, fn) => accessories.set(id, fn);
     const hasFx = (type) => fx.has(type);
     const hasProp = (id) => props.has(id);
     const hasFace = (id) => faces.has(id);
+    const hasAccessory = (id) => accessories.has(id);
     const listFx = () => [...fx.keys()].sort();
     const listProps = () => [...props.keys()].sort();
     const listFaces = () => [...faces.keys()].sort();
+    const listAccessories = () => [...accessories.keys()].sort();
     const unit = (value) => value - Math.floor(value);
 
     function anchorPoint(anchor, { w, size, center, starY, floor, mouth, dx = 0, dy = 0 }) {
@@ -73,6 +78,23 @@
             }
         } catch {
             // A malformed face overlay must not interrupt rendering.
+        }
+    }
+
+    function drawAccessory(ctx, id, env) {
+        try {
+            const drawer = accessories.get(id);
+            if (!drawer || !env?.face) return;
+            const frame = env.reducedMotion ? { ...env, t: 0, time: 0 } : env;
+            ctx.save();
+            try {
+                ctx.globalAlpha = (ctx.globalAlpha ?? 1) * (frame.fade ?? 1);
+                drawer(ctx, frame);
+            } finally {
+                ctx.restore();
+            }
+        } catch {
+            // A malformed accessory must not interrupt rendering.
         }
     }
 
@@ -718,6 +740,149 @@
     const ROSE = "#AA6D87";
     const GREEN = "#6C9A82";
     const MINT = "#B9E6D3";
+
+    registerAccessory("sprout", (ctx, { face, t = 0 }) => {
+        atFace(ctx, face, face.headTop, () => {
+            ctx.translate(0, -.12 + .045 * Math.sin(t * 3));
+            line(ctx, 0, .025, 0, -.31, GREEN, .043);
+            ctx.lineWidth = .025;
+            for (const side of [-1, 1]) {
+                ctx.save();
+                try {
+                    ctx.translate(side * .16, -.34);
+                    ctx.rotate(-side * .58);
+                    oval(ctx, 0, 0, .187, .09, MINT, GREEN);
+                    line(ctx, -side * .07, 0, side * .09, 0, "#E5F8E8", .024);
+                } finally {
+                    ctx.restore();
+                }
+            }
+        });
+    });
+
+    registerAccessory("bow", (ctx, { face }) => {
+        atFace(ctx, face, face.headTop, () => {
+            ctx.translate(-.61, -.12);
+            ctx.rotate(-.26);
+            ctx.lineWidth = .025;
+            ctx.lineJoin = "round";
+            for (const side of [-1, 1]) {
+                polygon(ctx, [[0, 0], [side * .27, -.18], [side * .32, .13],
+                    [side * .20, .15]], PINK, ROSE);
+                line(ctx, side * .09, -.015, side * .22, -.06, "#FFE5EF", .032);
+            }
+            oval(ctx, 0, 0, .09, .105, "#FFD9E7", ROSE);
+        });
+    });
+
+    for (const id of ["headphones", "crown", "sunglasses"]) {
+        const draw = faces.get(id);
+        registerAccessory(id, (ctx, env) => draw(ctx, { id }, env));
+    }
+
+    registerAccessory("halo", (ctx, { face, t = 0 }) => {
+        atFace(ctx, face, face.headTop, () => {
+            ctx.translate(0, -.36 + .05 * Math.sin(t * 2.4));
+            ctx.rotate(-.18);
+            ctx.lineWidth = .14;
+            oval(ctx, 0, 0, .48, .125, null, "#FFE39966");
+            ctx.lineWidth = .059;
+            oval(ctx, 0, 0, .48, .125, null, "#F2C777");
+            ctx.lineWidth = .027;
+            oval(ctx, 0, -.014, .48, .125, null, CREAM);
+        });
+    });
+
+    registerAccessory("scarf", (ctx, { face, mouth = face.mouth, t = 0 }) => {
+        atFace(ctx, face, mouth, () => {
+            ctx.translate(0, .58);
+            const flutter = .11 * Math.sin(t * 4);
+            ctx.lineWidth = .028;
+            ctx.lineJoin = "round";
+            polygon(ctx, [[.52, .03], [.76, .03], [.84 + flutter, .37],
+                [.61 + flutter, .33]], "#F6C9AB", ROSE);
+            line(ctx, .59 + flutter * .75, .24, .81 + flutter * .75, .27, CREAM, .045);
+            box(ctx, -.69, -.025, 1.45, .20, .09, "#F6C9AB", ROSE);
+            for (const x of [-.43, -.15, .13, .41]) {
+                line(ctx, x, .011, x + .075, .138, CREAM, .049);
+            }
+        });
+    });
+
+    registerAccessory("moon_charm", (ctx, { face, t = 0 }) => {
+        atFace(ctx, face, face.headTop, () => {
+            ctx.translate(.65, -.18);
+            const swing = .06 * Math.sin(t * 3.4);
+            line(ctx, -.09, -.02, .24, -.12, PLUM, .045);
+            crescent(ctx, 0, -.04, .225, PLUM);
+            crescent(ctx, .01, -.045, .175, LAVENDER);
+            line(ctx, .16, -.025, .16 + swing, .19, PLUM, .026);
+            ctx.lineWidth = .022;
+            sparkle(ctx, .16 + swing, .22, .103, CREAM, 0, PLUM);
+        });
+    });
+
+    function drawToy(ctx, kind, x, y, size, angle, env = {}) {
+        if (!TOY_KINDS.includes(kind) || !(size > 0)) return;
+        try {
+            ctx.save();
+            try {
+                ctx.globalAlpha = (ctx.globalAlpha ?? 1) * (env.fade ?? 1);
+                ctx.translate(x, y);
+                ctx.rotate(env.reducedMotion ? 0 : angle);
+                ctx.scale(size, size);
+                ctx.lineWidth = .042;
+                ctx.lineJoin = "round";
+
+                if (kind === "coffee_bean") {
+                    oval(ctx, 0, 0, .29, .45, "#D6A68E", "#976852");
+                    ctx.beginPath();
+                    ctx.moveTo(-.02, -.39);
+                    ctx.bezierCurveTo(.28, -.13, -.27, .13, .03, .39);
+                    strokePath(ctx, "#976852", .055);
+                    oval(ctx, -.13, -.17, .052, .099, "#F4D1B8");
+                } else if (kind === "banana") {
+                    ctx.beginPath();
+                    ctx.moveTo(-.43, -.17);
+                    ctx.bezierCurveTo(-.13, .16, .29, .12, .37, -.29);
+                    ctx.lineTo(.47, -.25);
+                    ctx.bezierCurveTo(.48, .28, .02, .52, -.38, .12);
+                    ctx.closePath();
+                    paintShape(ctx, "#FFE494", GOLD_INK);
+                    line(ctx, .39, -.27, .42, -.32, GOLD_INK, .066);
+                    ctx.beginPath();
+                    ctx.moveTo(-.28, .045);
+                    ctx.quadraticCurveTo(.04, .36, .36, .035);
+                    strokePath(ctx, "#FFF7CD", .045);
+                } else if (kind === "yarn_ball") {
+                    oval(ctx, -.04, 0, .38, .38, PINK, ROSE);
+                    for (const offset of [-.13, 0, .13]) {
+                        ctx.beginPath();
+                        ctx.moveTo(offset - .19, .19);
+                        ctx.quadraticCurveTo(offset - .045, -.14, offset + .16, -.23);
+                        strokePath(ctx, ROSE, .041);
+                    }
+                    ctx.beginPath();
+                    ctx.moveTo(.16, .32);
+                    ctx.quadraticCurveTo(.36, .53, .46, .29);
+                    strokePath(ctx, ROSE, .041);
+                } else {
+                    oval(ctx, 0, 0, .41, .41, BLUE, NAVY);
+                    const points = Array.from({ length: 10 }, (_, i) => {
+                        const a = i * TAU / 10 - Math.PI / 2;
+                        const r = i % 2 ? .125 : .255;
+                        return [r * Math.cos(a), r * Math.sin(a)];
+                    });
+                    polygon(ctx, points, CREAM, GOLD_INK);
+                    oval(ctx, -.23, -.24, .066, .034, WHITE);
+                }
+            } finally {
+                ctx.restore();
+            }
+        } catch {
+            // A malformed toy must not interrupt rendering.
+        }
+    }
 
     smallProp("laptop", (ctx, env, spec, w) => {
         box(ctx, -.92, -.74, 1.84, 1.23, .16, BLUE, NAVY);
@@ -1395,6 +1560,7 @@
     const api = {
         registerFx, registerProp, hasFx, hasProp, listFx, listProps, drawFx, drawFxList, anchorPoint, MAX_PARTICLES,
         registerFace, hasFace, listFaces, drawFace,
+        registerAccessory, hasAccessory, listAccessories, drawAccessory, drawToy, TOY_KINDS,
     };
     if (typeof window !== "undefined") window.DeskPetFx = api;
     if (typeof module !== "undefined") module.exports = api;

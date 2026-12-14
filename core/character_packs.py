@@ -5,6 +5,7 @@ from contextlib import contextmanager
 import io
 import json
 import logging
+import math
 from pathlib import Path
 import re
 import shutil
@@ -386,6 +387,69 @@ class CharacterPackManager:
             "lines": _normalize_lines(manifest_raw.get("lines"), name),
         }
         return self._commit_pack_dir(pack_id, validated_sprites, manifest)
+
+    def update_pack(
+        self,
+        pack_id: str,
+        *,
+        name: str | None = None,
+        personality: str | None = None,
+        accent: str | None = None,
+        system_prompt: str | None = None,
+        mouth: dict[str, Any] | None = None,
+        lines: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        with self._pack_lock(pack_id) as pack_dir:
+            manifest_path = pack_dir / "manifest.json"
+            if not manifest_path.is_file():
+                return None
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if name is not None:
+                name = name.strip()
+                if not 1 <= len(name) <= 32:
+                    raise ValueError("角色名称长度须为 1–32 个字符")
+                manifest["name"] = name
+            if personality is not None:
+                manifest["personality"] = personality.strip()[:36]
+            if accent is not None:
+                manifest["accent"] = _validate_accent(accent)
+            if system_prompt is not None:
+                manifest["system_prompt"] = system_prompt.strip()[:600]
+            if mouth is not None:
+                point = {"x": 50.0, "y": 46.0, **(manifest.get("mouth") or {})}
+                for axis in ("x", "y"):
+                    if axis not in mouth:
+                        continue
+                    value = mouth[axis]
+                    if not isinstance(value, (int, float)) or (isinstance(value, float) and math.isnan(value)):
+                        raise ValueError(f"嘴部坐标 {axis} 必须为数字")
+                    point[axis] = float(max(0.0, min(100.0, value)))
+                manifest["mouth"] = point
+            if lines is not None:
+                existing_lines = manifest.get("lines") or {}
+                manifest["lines"] = _normalize_lines({**existing_lines, **lines}, manifest["name"])
+            self._write_manifest(pack_dir, manifest)
+            return self._serialize_pack(manifest)
+
+    def export_pack_zip(self, pack_id: str) -> bytes | None:
+        validated_id = _validate_pack_id(pack_id)
+        with self._pack_lock(validated_id) as pack_dir:
+            manifest_path = pack_dir / "manifest.json"
+            if not manifest_path.is_file():
+                return None
+            if manifest_path.resolve().parent != pack_dir:
+                raise ValueError("Invalid character pack manifest path")
+            manifest_data = manifest_path.read_bytes()
+            manifest = json.loads(manifest_data)
+            output = io.BytesIO()
+            with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr(f"{validated_id}/manifest.json", manifest_data)
+                filenames = (manifest.get("sprites") or {}).values()
+                for filename in dict.fromkeys(name for name in filenames if isinstance(name, str)):
+                    sprite = self.resolve_sprite_file(validated_id, filename)
+                    if sprite is not None and sprite.parent == pack_dir:
+                        archive.write(sprite, f"{validated_id}/{filename}")
+            return output.getvalue()
 
     def delete_pack(self, pack_id: str) -> bool:
         with self._pack_lock(pack_id) as pack_dir:

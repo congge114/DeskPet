@@ -54,6 +54,7 @@ jobs:
           node --check static/pet-catalog.js
           node --check static/pet-animator.js
           node --check static/pet-behavior.js
+          node --check static/pet-sound.js
           node --check static/companion.js
           node --check static/settings.js
 

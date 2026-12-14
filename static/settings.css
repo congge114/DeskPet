@@ -233,6 +233,7 @@ button { cursor: pointer; }
 .custom-pack-row {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 10px;
     padding: 7px 9px;
     border-radius: 11px;
@@ -242,6 +243,32 @@ button { cursor: pointer; }
 .pack-meta { flex: 1; min-width: 0; display: grid; }
 .pack-meta strong { font-size: 13px; }
 .pack-meta small { font-size: 11px; color: var(--tertiary); }
+.custom-pack-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.custom-pack-editor {
+    padding: 12px;
+    border: .5px solid var(--hairline);
+    border-radius: 11px;
+}
+.pack-mouth-calibration { display: grid; justify-items: center; gap: 6px; }
+.pack-mouth-preview { position: relative; background: var(--control); }
+.pack-mouth-preview img { display: block; max-width: 100%; max-height: 180px; cursor: crosshair; }
+.pack-mouth-dot {
+    position: absolute;
+    width: 8px;
+    height: 8px;
+    border: 1px solid white;
+    border-radius: 50%;
+    background: var(--accent);
+    box-shadow: 0 0 0 1px rgb(0 0 0 / 45%);
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+}
+.pack-audition-step {
+    padding: 4px 8px;
+    border-radius: 999px;
+    background: var(--control);
+    font-size: 12px;
+}
 
 .card {
     display: grid;
@@ -299,6 +326,11 @@ button { cursor: pointer; }
 }
 .pet-card small { color: var(--tertiary); font-size: 11px; }
 
+.preview-card {
+    background: var(--surface-strong);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+}
 .preview-stage {
     display: grid;
     grid-template-columns: 168px minmax(0, 1fr);
@@ -312,11 +344,16 @@ button { cursor: pointer; }
     border: .5px solid var(--hairline);
     background: radial-gradient(ellipse at 50% 60%, color-mix(in srgb, var(--accent) 12%, transparent), transparent 72%);
     overflow: hidden;
+    contain: strict;
+    transform: translateZ(0);
 }
 .preview-canvas, .preview-svg-fallback { display: block; width: 100%; height: 100%; }
 .preview-controls { display: grid; gap: 10px; min-width: 0; }
 .preview-speech {
     margin: 0;
+    min-height: 54px;
+    display: flex;
+    align-items: center;
     padding: 9px 11px;
     border-radius: 12px;
     border: .5px solid var(--hairline);
@@ -325,9 +362,9 @@ button { cursor: pointer; }
     font-size: 12.5px;
     line-height: 1.48;
 }
-.preview-section { display: grid; gap: 6px; }
+.preview-section { display: grid; gap: 6px; contain: layout style; }
 .pill-group { display: flex; flex-wrap: wrap; gap: 5px; }
-.pill-group.scroll { max-height: 140px; overflow-y: auto; scrollbar-width: thin; }
+.pill-group.scroll { max-height: 140px; overflow-y: auto; scrollbar-width: thin; contain: content; }
 .pill-btn {
     min-height: 28px;
     padding: 3px 9px;
@@ -498,6 +535,17 @@ button { cursor: pointer; }
     background: color-mix(in oklab, var(--accent) 9%, var(--surface-strong));
 }
 .update-card.span-full { grid-column: 1 / -1; }
+.sound-volume-row input { flex: 1; min-width: 0; accent-color: var(--accent); }
+.bond-diary-card { grid-column: 1 / -1; }
+.bond-diary-progress { display: block; width: 100%; height: 7px; accent-color: var(--accent); }
+.settings-accessories { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 12px 0; }
+.settings-accessories small { margin-inline-start: 4px; color: var(--tertiary); }
+.settings-accessories button[aria-pressed="true"] { border-color: var(--accent); }
+.bond-diary-table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+.bond-diary-table caption { margin: 4px 0; text-align: start; font-weight: 600; }
+.bond-diary-table th, .bond-diary-table td { padding: 7px 4px; border-bottom: 1px solid var(--hairline); text-align: center; }
+.bond-diary-table th:first-child { text-align: start; }
+.bond-diary-table tbody th { font-weight: 500; }
 .update-meta, .update-actions {
     display: flex;
     align-items: center;

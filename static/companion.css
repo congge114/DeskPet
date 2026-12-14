@@ -622,6 +622,49 @@ button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .water-info strong { font-size: 12.5px; }
 .water-info small { font-size: 11px; color: var(--tertiary); }
 .panel .water-btn { flex: none; border-radius: 999px; padding: 2px 10px; font-size: 11.5px; }
+.companion-card {
+    display: grid;
+    gap: 6px;
+    min-width: 0;
+    padding: 8px 9px;
+    border: .5px solid var(--hairline);
+    border-radius: 12px;
+    background: var(--control);
+    font-size: 12px;
+}
+.companion-card small, .bond-stats, .pomo-task { color: var(--tertiary); font-size: 11px; }
+.companion-inline, .clipboard-row, .accessory-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+}
+.companion-card > .companion-inline:first-child, .clipboard-row { justify-content: space-between; }
+.panel .bond-pill { justify-self: start; border-radius: 999px; }
+.bond-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+.accessory-strip { flex-wrap: nowrap; overflow-x: auto; padding: 2px; scrollbar-width: thin; }
+.accessory-strip button { flex: none; white-space: nowrap; }
+.panel .accessory-strip button[aria-pressed="true"] { border-color: var(--focus); }
+.break-picker {
+    border-color: color-mix(in oklab, var(--warn) 50%, var(--hairline));
+    background: color-mix(in oklab, var(--warn) 14%, var(--glass-elevated));
+}
+:root[data-surface="high_contrast"] .break-picker { border-color: var(--ink); }
+.pomo-task { text-align: center; overflow-wrap: anywhere; }
+.todo-list {
+    display: grid;
+    gap: 4px;
+    max-height: 112px;
+    overflow-y: auto;
+    scrollbar-width: thin;
+    margin: 0;
+    padding: 2px;
+    list-style: none;
+}
+.todo-list li, .todo-list label { display: flex; align-items: center; gap: 5px; }
+.todo-list label { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.todo-list input { flex: none; accent-color: var(--accent); }
+.todo-done span { color: var(--tertiary); text-decoration: line-through; }
 .action-error { margin: 0; color: var(--alert-ink); overflow-wrap: anywhere; font-size: 12px; }
 
 .panel-footer {

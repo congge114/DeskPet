@@ -5,6 +5,7 @@ import inspect
 import json
 import logging
 import math
+from pathlib import Path
 import threading
 import time
 from typing import Any, Literal
@@ -1500,6 +1501,11 @@ class SettingsWindowJsApi:
     def get_desktop_status(self) -> dict[str, Any]:
         return self._controller.status()
 
+    def read_clipboard_text(self) -> dict[str, Any]:
+        from core.clipboard import read_clipboard_text
+
+        return read_clipboard_text()
+
     def get_reduce_transparency(self) -> bool:
         guilib = getattr(self._controller._webview, "guilib", None)
         if not is_macos() or getattr(guilib, "renderer", None) != "wkwebview":
@@ -1533,6 +1539,19 @@ class SettingsWindowJsApi:
             if is_zip
             else (json.dumps(CharacterPackManager.template_manifest(), ensure_ascii=False, indent=2) + "\n").encode("utf-8")
         )
+        file_types = ("ZIP 角色包模板 (*.zip)",) if is_zip else ("JSON 清单 (*.json)",)
+        return self._save_bytes_dialog(default_name, payload, file_types)
+
+    def export_character_pack_zip(self, pack_id: str) -> dict[str, Any]:
+        from core.character_packs import CharacterPackManager
+
+        manager = CharacterPackManager(self._controller._config.path.parent)
+        payload = manager.export_pack_zip(pack_id)
+        if payload is None:
+            return {"ok": False, "reason": "pack_not_found"}
+        return self._save_bytes_dialog(f"{pack_id.strip().lower()}.zip", payload, ("ZIP 角色包 (*.zip)",))
+
+    def _save_bytes_dialog(self, default_name: str, payload: bytes, file_types: tuple[str, ...]) -> dict[str, Any]:
         downloads = Path.home() / "Downloads"
         directory = str(downloads if downloads.is_dir() else Path.home())
         win = self._controller.settings_window
@@ -1540,7 +1559,6 @@ class SettingsWindowJsApi:
         dest: Path | None = None
         if win is not None and hasattr(win, "create_file_dialog"):
             dialog_mode = getattr(getattr(webview, "FileDialog", None), "SAVE", getattr(webview, "SAVE_DIALOG", 30))
-            file_types = ("ZIP 角色包模板 (*.zip)",) if is_zip else ("JSON 清单 (*.json)",)
             try:
                 chosen = win.create_file_dialog(
                     dialog_mode, directory=directory, save_filename=default_name, file_types=file_types,

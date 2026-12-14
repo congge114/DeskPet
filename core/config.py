@@ -115,6 +115,11 @@ class PetSettings(BaseModel):
     pet_liveliness: Literal["calm", "normal", "lively"] = "normal"
     pet_auto_sleep: bool = True
     pet_time_aware: bool = True
+    sound_enabled: bool = False
+    sound_volume: float = Field(default=0.35, ge=0.0, le=1.0)
+    pet_roam_enabled: bool = False
+    pet_wake_greeting_enabled: bool = True
+    pet_accessory_visible: bool = True
 
     # Pomodoro focus settings
     pomodoro_focus_min: int = Field(default=25, ge=5, le=120)

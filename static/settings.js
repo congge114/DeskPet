@@ -22,17 +22,37 @@
         return window.pywebview?.api?.[name]?.(...args);
     }
 
+    async function downloadFile(url, filename) {
+        const response = await fetch(url);
+        if (!response.ok) throw new Error(`请求失败（${response.status}）`);
+        const objectUrl = URL.createObjectURL(await response.blob());
+        const link = document.createElement("a");
+        link.href = objectUrl;
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+    }
+
     document.addEventListener("alpine:init", () => {
         Alpine.data("deskPetSettings", () => {
             let socket, reconnectTimer, statusTimer, quitTimer, updateCheckTimer, animator;
+            let auditionTimer;
             let lastSequence = 0;
             let stopped = false;
             const systemTheme = matchMedia("(prefers-color-scheme: dark)");
             const reducedMotionQuery = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
             let onReducedMotionChange = null;
+            let cachedSigKey = "";
+            let cachedSigActions = [];
+            let cachedSharedActions = null;
+            let cachedStateActions = null;
+            let cachedStatsVersion = -1;
+            let cachedStatsText = "";
 
             return {
-                appVersion: "1.3.2",
+                appVersion: "1.4.0",
                 activeTab: "characters",
                 desktopMode: false,
                 isWindows: /win/i.test(globalThis.navigator?.platform || globalThis.navigator?.userAgent || ""),
@@ -43,6 +63,10 @@
                 canvasReady: false,
                 characterVersion: 0,
                 customPacks: [],
+                auditioningPackId: null,
+                auditionStepLabel: "",
+                editingPack: null,
+                editPackBusy: false,
                 previewPose: "idle",
                 previewSeed: 0,
                 testingAi: false,
@@ -52,7 +76,7 @@
                 showTemplateGuide: false,
                 templateManifestText: "",
                 updateState: {
-                    current_version: "1.3.2",
+                    current_version: "1.4.0",
                     state: "idle",
                     update_available: false,
                     can_self_update: false,
@@ -60,6 +84,7 @@
                 },
                 updateChecking: false,
                 updateError: "",
+                companionState: { bonds: {}, accessory_catalog: [], recent_days: [] },
                 config: {
                     auto_check_updates: true,
                     ignored_update_version: null,
@@ -79,6 +104,11 @@
                     pet_liveliness: "normal",
                     pet_auto_sleep: true,
                     pet_time_aware: true,
+                    sound_enabled: false,
+                    sound_volume: 0.35,
+                    pet_roam_enabled: false,
+                    pet_wake_greeting_enabled: true,
+                    pet_accessory_visible: true,
                     pomodoro_focus_min: 25,
                     pomodoro_short_break_min: 5,
                     pomodoro_long_break_min: 15,
@@ -170,8 +200,10 @@
                     }
                     window.addEventListener("pywebviewready", this._desktopListener = () => this.refreshDesktop());
                     window.addEventListener("focus", this._focusListener = () => this.refreshNativeTransparency());
+                    document.addEventListener("visibilitychange", this._visibilityListener = () => this.syncPreviewActivity());
                     window.addEventListener("pagehide", this._pageListener = (event) => {
-                        if (!event.persisted) this.destroy();
+                        if (event.persisted) this.stopPackAudition();
+                        else this.destroy();
                     });
                     this.$watch("config.pet_character", () => {
                         if (art.getAction(this.previewPose)?.category === "signature"
@@ -180,17 +212,19 @@
                         }
                         this.syncPreview();
                     });
-                    this.$watch("previewPose", () => this.syncPreview());
                     this.$nextTick(() => {
                         const Animator = window.DeskPetAnimator?.PetCanvasAnimator;
                         if (Animator && this.$refs.previewCanvas) {
                             animator = new Animator(this.$refs.previewCanvas, {
-                                active: true,
+                                preview: true,
+                                reducedMotion: this.reducedMotion,
+                                active: this.activeTab === "characters" && !document.hidden,
                                 characterId: this.currentCharacter.id,
                                 mood: this.previewPose,
                             });
                             this.canvasReady = Boolean(animator.ctx);
                             this.syncPreview();
+                            this.$nextTick(() => animator?.invalidate());
                         }
                     });
                     this.applyTheme();
@@ -205,6 +239,7 @@
                     clearTimeout(statusTimer);
                     clearTimeout(quitTimer);
                     clearTimeout(updateCheckTimer);
+                    clearTimeout(auditionTimer);
                     animator?.destroy();
                     socket?.close();
                     systemTheme.removeEventListener("change", this._themeListener);
@@ -214,29 +249,55 @@
                     }
                     window.removeEventListener("pywebviewready", this._desktopListener);
                     window.removeEventListener("focus", this._focusListener);
+                    document.removeEventListener("visibilitychange", this._visibilityListener);
                     window.removeEventListener("pagehide", this._pageListener);
                 },
 
                 get characterList() { void this.characterVersion; return Object.values(art.PET_CHARACTERS); },
-                get currentCharacter() { void this.characterVersion; return art.PET_CHARACTERS[art.petId(this.config.pet_character)]; },
+                get currentCharacter() {
+                    void this.characterVersion;
+                    return art.PET_CHARACTERS[art.petId(this.auditioningPackId ?? this.config.pet_character)];
+                },
+                get currentBond() {
+                    return this.companionState.bonds?.[this.currentCharacter.id] || {
+                        xp: 0, level: 1, title: "初次相伴", next_level_xp: 25,
+                        unlocked_accessories: ["sprout"], equipped_accessory: "none",
+                    };
+                },
                 get signatureActions() {
-                    return this.currentCharacter.signatureActions
-                        .map((id) => art.getAction(id))
-                        .filter(Boolean);
+                    const char = this.currentCharacter;
+                    const key = `${char.id}:${this.characterVersion}`;
+                    if (key !== cachedSigKey) {
+                        cachedSigKey = key;
+                        cachedSigActions = Object.freeze(
+                            char.signatureActions.map((id) => art.getAction(id)).filter(Boolean),
+                        );
+                    }
+                    return cachedSigActions;
                 },
                 get sharedActions() {
-                    return art.listActions({ scope: "shared", category: "shared" });
+                    if (!cachedSharedActions) {
+                        cachedSharedActions = Object.freeze(art.listActions({ scope: "shared", category: "shared" }));
+                    }
+                    return cachedSharedActions;
                 },
                 get stateActions() {
-                    return art.listActions({ category: "state" });
+                    if (!cachedStateActions) {
+                        cachedStateActions = Object.freeze(art.listActions({ category: "state" }));
+                    }
+                    return cachedStateActions;
                 },
                 get catalogStatsText() {
-                    const signature = art.listActions({ category: "signature" }).length;
-                    const shared = this.sharedActions.length;
-                    const moods = this.moodPresets.length;
-                    const states = window.DeskPetBehavior?.STATE_IDS?.length ?? 0;
-                    const motions = window.DeskPetMotions?.listMotions?.().length ?? 0;
-                    return `图鉴 · ${signature + shared} 个动作 · ${moods} 种心情 · ${states} 种情境 · ${motions} 条运动曲线`;
+                    if (this.characterVersion !== cachedStatsVersion) {
+                        cachedStatsVersion = this.characterVersion;
+                        const signature = art.listActions({ category: "signature" }).length;
+                        const shared = this.sharedActions.length;
+                        const moods = this.moodPresets.length;
+                        const states = window.DeskPetBehavior?.STATE_IDS?.length ?? 0;
+                        const motions = window.DeskPetMotions?.listMotions?.().length ?? 0;
+                        cachedStatsText = `图鉴 · ${signature + shared} 个动作 · ${moods} 种心情 · ${states} 种情境 · ${motions} 条运动曲线`;
+                    }
+                    return cachedStatsText;
                 },
                 get previewLabel() {
                     const action = art.getAction(this.previewPose);
@@ -259,8 +320,10 @@
                 },
 
                 setTab(tab) {
+                    if (tab !== "characters") this.stopPackAudition();
                     this.activeTab = tab;
                     localStorage.setItem("deskpet.settingsTab", tab);
+                    this.syncPreviewActivity();
                     if (tab === "characters") this.$nextTick(() => this.syncPreview());
                 },
                 spriteUrl(id, pose) { void this.characterVersion; return art.getPetSpriteUrl(id, pose); },
@@ -277,6 +340,12 @@
                     this.customPacks = Array.isArray(packs) ? packs : [];
                     art.registerCustomCharacters(this.customPacks);
                     this.characterVersion++;
+                    if (this.auditioningPackId && !this.customPacks.some((pack) => pack.id === this.auditioningPackId)) {
+                        this.stopPackAudition();
+                    }
+                    if (this.editingPack && !this.customPacks.some((pack) => pack.id === this.editingPack.id)) {
+                        this.editingPack = null;
+                    }
                     this.syncPreview();
                 },
                 syncAiDraftFromConfig() {
@@ -288,21 +357,31 @@
                         ai_system_prompt: this.config.ai_system_prompt || "",
                     };
                 },
-                syncPreview() {
+                syncPreviewActivity() {
+                    const active = this.activeTab === "characters" && !document.hidden && !stopped;
+                    animator?.setActive(active);
+                    if (!active && this.reducedMotion) animator?.setReducedMotion(true);
+                },
+                syncPreview({ restart = false } = {}) {
                     if (!animator) return;
                     animator.setState({
                         characterId: this.currentCharacter.id,
+                        accessory: this.config.pet_accessory_visible ? (this.currentBond.equipped_accessory || "none") : "none",
                         pose: this.previewPose,
                         motion: art.getPoseMotion(this.previewPose),
                         edgeSide: null,
                         speaking: false,
-                        restart: true,
+                        restart,
                     });
                 },
                 selectPreviewPose(pose) {
+                    // Allow explicit playback until the preview is hidden, even with reduced motion.
+                    if (animator?.reducedMotion) animator.setReducedMotion(false);
+                    const samePose = this.previewPose === pose && !this.auditioningPackId;
+                    this.stopPackAudition({ sync: false });
                     this.previewPose = pose;
                     this.previewSeed++;
-                    this.syncPreview();
+                    this.syncPreview({ restart: samePose });
                 },
                 flashStatus(text, duration = 2400) {
                     this.statusMessage = text;
@@ -312,7 +391,7 @@
 
                 async loadInitial() {
                     try {
-                        const [health, packsData, cfg, pomo, rem, update, tpl] = await Promise.all([
+                        const [health, packsData, cfg, pomo, rem, update, tpl, cs] = await Promise.all([
                             request("/api/health"),
                             request("/api/characters"),
                             request("/api/config"),
@@ -320,12 +399,15 @@
                             request("/api/reminders/status"),
                             request("/api/update/status"),
                             request("/api/characters/template").catch(() => null),
+                            request("/api/companion-state").catch(() => null),
                         ]);
                         if (stopped) return;
                         if (tpl) this.templateManifestText = JSON.stringify(tpl, null, 2);
                         if (health?.version) this.appVersion = health.version;
                         this.applyCustomPacks(packsData?.custom_packs || []);
                         this.config = { ...this.config, ...cfg };
+                        if (cs) this.companionState = cs;
+                        this.syncSound();
                         this.syncAiDraftFromConfig();
                         if (pomo) this.pomodoro = pomo;
                         if (rem) this.reminders = rem;
@@ -442,6 +524,7 @@
                         const updated = await request("/api/config", "PUT", patch);
                         if (stopped) return;
                         this.config = { ...this.config, ...updated };
+                        this.syncSound();
                         this.applyTheme();
                         this.syncPreview();
                         if (this.isWindows && this.config.companion_mode === "pet" && previousMode !== "pet" && this.reducedMotion) {
@@ -451,6 +534,26 @@
                         }
                     } catch (error) {
                         this.errorMessage = `保存设置失败 · ${error.message}`;
+                    }
+                },
+                syncSound() {
+                    window.DeskPetSound?.setEnabled?.(this.config.sound_enabled === true);
+                    window.DeskPetSound?.setVolume?.(Number(this.config.sound_volume ?? 0.35));
+                },
+                testSound() {
+                    window.DeskPetSound?.play("pomodoro_done", { force: true });
+                },
+                async equipAccessory(accId) {
+                    this.errorMessage = "";
+                    try {
+                        const res = await request("/api/companion-state/accessory", "POST", {
+                            character_id: this.currentCharacter.id, accessory_id: accId,
+                        });
+                        if (stopped) return;
+                        this.companionState = res.state ?? res.companion_state ?? res;
+                        this.syncPreview();
+                    } catch (error) {
+                        this.errorMessage = `更换头饰失败 · ${error.message}`;
                     }
                 },
                 saveNumber(key, rawValue, min, max) {
@@ -598,6 +701,118 @@
                         this.packBusy = false;
                     }
                 },
+                startPackAudition(packId) {
+                    if (this.auditioningPackId === packId) {
+                        this.stopPackAudition();
+                        return;
+                    }
+                    clearTimeout(auditionTimer);
+                    this.auditioningPackId = packId;
+                    this.setTab("characters");
+                    const steps = [
+                        { pose: "idle", label: "待机" },
+                        { pose: "full", label: "元气" },
+                        { pose: "dragging", label: "拖拽" },
+                        { pose: "edge_right_peek", label: "趴边探头" },
+                        { pose: "s_asleep", label: "熟睡" },
+                        { pose: "pass", label: "开心跳" },
+                    ];
+                    const playStep = (index) => {
+                        if (index === steps.length) {
+                            this.stopPackAudition();
+                            return;
+                        }
+                        if (animator?.reducedMotion) animator.setReducedMotion(false);
+                        const { pose, label } = steps[index];
+                        this.auditionStepLabel = `${index + 1}/${steps.length} · ${label}`;
+                        this.previewPose = pose;
+                        this.previewSeed++;
+                        this.syncPreview({ restart: true });
+                        auditionTimer = setTimeout(() => playStep(index + 1), 1400);
+                    };
+                    playStep(0);
+                },
+                stopPackAudition({ sync = true } = {}) {
+                    if (!this.auditioningPackId) return;
+                    clearTimeout(auditionTimer);
+                    this.auditioningPackId = null;
+                    this.auditionStepLabel = "";
+                    this.previewPose = "idle";
+                    if (sync) this.syncPreview();
+                },
+                openPackEditor(pack) {
+                    if (this.editPackBusy) return;
+                    if (this.editingPack?.id === pack.id) {
+                        this.editingPack = null;
+                        return;
+                    }
+                    this.errorMessage = "";
+                    const lineText = (kind) => (pack.lines?.[kind] || []).join("\n");
+                    this.editingPack = {
+                        id: pack.id,
+                        name: pack.name,
+                        personality: pack.personality ?? "",
+                        accent: pack.accent,
+                        system_prompt: pack.system_prompt ?? "",
+                        mouthX: pack.mouth?.x ?? 50,
+                        mouthY: pack.mouth?.y ?? 46,
+                        greeting: lineText("greeting"),
+                        chatter: lineText("chatter"),
+                        pat: lineText("pat"),
+                        idleUrl: pack.sprite_urls.idle,
+                    };
+                },
+                pickMouthPoint(event) {
+                    if (!this.editingPack || this.editPackBusy) return;
+                    const rect = event.currentTarget.getBoundingClientRect();
+                    if (!rect.width || !rect.height) return;
+                    const percentage = (offset, size) => Math.round(Math.max(0, Math.min(100, offset / size * 100)) * 10) / 10;
+                    this.editingPack.mouthX = percentage(event.clientX - rect.left, rect.width);
+                    this.editingPack.mouthY = percentage(event.clientY - rect.top, rect.height);
+                },
+                async savePackEditor() {
+                    const pack = this.editingPack;
+                    if (!pack || this.editPackBusy) return;
+                    this.editPackBusy = true;
+                    this.errorMessage = "";
+                    try {
+                        const result = await request(`/api/characters/${encodeURIComponent(pack.id)}`, "PUT", {
+                            name: pack.name,
+                            personality: pack.personality,
+                            accent: pack.accent,
+                            system_prompt: pack.system_prompt,
+                            mouth: { x: pack.mouthX, y: pack.mouthY },
+                            lines: {
+                                greeting: pack.greeting.split("\n"),
+                                chatter: pack.chatter.split("\n"),
+                                pat: pack.pat.split("\n"),
+                            },
+                        });
+                        this.applyCustomPacks(result.custom_packs);
+                        this.editingPack = null;
+                        this.flashStatus(`已保存角色「${result.pack.name}」`);
+                    } catch (error) {
+                        this.errorMessage = `保存角色失败 · ${error.message}`;
+                    } finally {
+                        this.editPackBusy = false;
+                    }
+                },
+                async exportPackZip(packId) {
+                    this.errorMessage = "";
+                    try {
+                        if (window.pywebview?.api?.export_character_pack_zip) {
+                            const saved = await nativeCall("export_character_pack_zip", packId);
+                            if (saved?.cancelled) return;
+                            if (!saved?.ok) throw new Error("无法保存角色包");
+                            this.flashStatus(`已导出角色包至 ${saved.path}`, 5200);
+                            return;
+                        }
+                        await downloadFile(`/api/characters/${encodeURIComponent(packId)}/export.zip`, `${packId}.zip`);
+                        this.flashStatus(`已开始下载 ${packId}.zip`);
+                    } catch (error) {
+                        this.errorMessage = `导出角色包失败 · ${error.message}`;
+                    }
+                },
                 async downloadPackTemplate(kind = "zip") {
                     this.errorMessage = "";
                     this.templateBusy = true;
@@ -612,17 +827,7 @@
                         }
                         const url = kind === "json" ? "/api/characters/template" : "/api/characters/template.zip";
                         const filename = kind === "json" ? "manifest.json" : "deskpet-character-template.zip";
-                        const response = await fetch(url);
-                        if (!response.ok) throw new Error(`请求失败（${response.status}）`);
-                        const blob = await response.blob();
-                        const objectUrl = URL.createObjectURL(blob);
-                        const link = document.createElement("a");
-                        link.href = objectUrl;
-                        link.download = filename;
-                        document.body.appendChild(link);
-                        link.click();
-                        link.remove();
-                        setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+                        await downloadFile(url, filename);
                         this.flashStatus(`已开始下载 ${filename}`);
                     } catch (error) {
                         this.errorMessage = `导出模板失败 · ${error.message}`;
@@ -717,7 +922,11 @@
                         lastSequence = frame.seq;
                         if (frame.event === "config.updated" && frame.payload) {
                             this.config = { ...this.config, ...frame.payload };
+                            this.syncSound();
                             this.applyTheme();
+                            this.syncPreview();
+                        } else if (frame.event === "companion.state" && frame.payload) {
+                            this.companionState = frame.payload;
                             this.syncPreview();
                         } else if (frame.event === "update.status") {
                             this.applyUpdateState(frame.payload);
